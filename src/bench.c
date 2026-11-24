@@ -1,0 +1,84 @@
+#include "ohio.h"
+#include <errno.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+static void fail(const char *s) { fprintf(stderr,"ERROR: %s\n",s); MPI_Abort(MPI_COMM_WORLD,2); }
+static int number(const char *s,int min) {
+    errno=0; char *end; long x=strtol(s,&end,10);
+    if(errno || !*s || *end || x<min || x>INT_MAX) fail("invalid numeric argument");
+    return (int)x;
+}
+static unsigned char pattern(int src,int dst,size_t k) {
+    uint64_t x=(uint64_t)(src+1)*UINT64_C(0x9e3779b97f4a7c15) ^
+        (uint64_t)(dst+1)*UINT64_C(0xbf58476d1ce4e5b9) ^ (uint64_t)k;
+    x^=x>>30; x*=UINT64_C(0xbf58476d1ce4e5b9); return (unsigned char)(x^(x>>27));
+}
+int main(int argc,char **argv) {
+    MPI_Init(&argc,&argv); int rank,p; MPI_Comm_rank(MPI_COMM_WORLD,&rank); MPI_Comm_size(MPI_COMM_WORLD,&p);
+    ohio_algorithm a=OHIO_V3;
+    int m=64,iters=1000,warm=100,reps=5,q=0,interleave=0;
+    for(int i=1;i<argc;++i) {
+        if(!strcmp(argv[i],"--help")) {
+            if(!rank) puts("ohio_bench --algorithm mpi|pairwise|bruck|serial|v1|v2|v3|adaptive --bytes N --iterations N --warmup N --repeats N [--test-ppn N] [--test-interleave 0|1]");
+            MPI_Finalize(); return 0;
+        }
+        if(i+1==argc) fail("missing option value");
+        const char *key=argv[i],*v=argv[++i];
+        if(!strcmp(key,"--algorithm")) { if(!ohio_parse(v,&a)) fail("unknown algorithm"); }
+        else if(!strcmp(key,"--bytes")) m=number(v,0);
+        else if(!strcmp(key,"--iterations")) iters=number(v,1);
+        else if(!strcmp(key,"--warmup")) warm=number(v,0);
+        else if(!strcmp(key,"--repeats")) reps=number(v,1);
+        else if(!strcmp(key,"--test-ppn")) q=number(v,0);
+        else if(!strcmp(key,"--test-interleave")) interleave=number(v,0);
+        else fail("unknown option");
+    }
+    if((size_t)m>SIZE_MAX/(size_t)p) fail("buffer size overflow");
+    size_t total=(size_t)p*(size_t)m;
+    unsigned char *s=malloc(total?total:1),*r=malloc(total?total:1);
+    if(!s||!r) fail("buffer allocation failed");
+    for(int d=0;d<p;++d) for(size_t k=0;k<(size_t)m;++k) s[(size_t)d*(size_t)m+k]=pattern(rank,d,k);
+    MPI_Barrier(MPI_COMM_WORLD); double start=MPI_Wtime(); ohio_context *c=NULL;
+    int e=ohio_create(MPI_COMM_WORLD,(size_t)m,a,q,interleave,&c);
+    if(e!=MPI_SUCCESS) fail("context creation failed: check equal ranks/node, counts, MPI shared windows");
+    double setup_local=MPI_Wtime()-start,setup;
+    MPI_Allreduce(&setup_local,&setup,1,MPI_DOUBLE,MPI_MAX,MPI_COMM_WORLD);
+    double calibration=0;
+    if(a==OHIO_ADAPTIVE) {
+        MPI_Barrier(MPI_COMM_WORLD); start=MPI_Wtime();
+        if(ohio_calibrate(c,s,r,5,20)!=MPI_SUCCESS) fail("calibration failed");
+        double local=MPI_Wtime()-start;
+        MPI_Allreduce(&local,&calibration,1,MPI_DOUBLE,MPI_MAX,MPI_COMM_WORLD);
+    }
+    ohio_info info; ohio_get_info(c,&info);
+    ohio_exchange(c,s,r);
+    for(int src=0;src<p;++src) for(size_t k=0;k<(size_t)m;++k)
+        if(r[(size_t)src*(size_t)m+k]!=pattern(src,rank,k)) fail("pre-timing correctness failure");
+    if(!rank) {
+        char lib[MPI_MAX_LIBRARY_VERSION_STRING]; int len;
+        MPI_Get_library_version(lib,&len);
+        for(int i=0;i<len;++i) if(lib[i]=='\n'||lib[i]=='\r') lib[i]=' ';
+        printf("# mpi_library=%.*s\n",len,lib);
+        printf("# timer_resolution_seconds=%.12g\n",MPI_Wtick());
+        printf("# timing=mean local time per call in a batch; reduced across ranks; barriers outside timed batches\n");
+        puts("algorithm,selected,ranks,nodes,ppn,logical_nodes,bytes,repeat,iterations,warmup,min_rank_us,mean_rank_us,max_rank_us,setup_us,calibration_us,shared_send_bytes,shared_recv_bytes,remote_sends_per_node,local_scratch_bytes");
+    }
+    for(int rep=0;rep<reps;++rep) {
+        for(int i=0;i<warm;++i) ohio_exchange(c,s,r);
+        MPI_Barrier(MPI_COMM_WORLD); start=MPI_Wtime();
+        for(int i=0;i<iters;++i) ohio_exchange(c,s,r);
+        double us=(MPI_Wtime()-start)*1e6/iters,mn,sm,mx;
+        MPI_Reduce(&us,&mn,1,MPI_DOUBLE,MPI_MIN,0,MPI_COMM_WORLD);
+        MPI_Reduce(&us,&sm,1,MPI_DOUBLE,MPI_SUM,0,MPI_COMM_WORLD);
+        MPI_Reduce(&us,&mx,1,MPI_DOUBLE,MPI_MAX,0,MPI_COMM_WORLD);
+        for(int src=0;src<p;++src) for(size_t k=0;k<(size_t)m;++k)
+            if(r[(size_t)src*(size_t)m+k]!=pattern(src,rank,k)) fail("post-timing correctness failure");
+        if(!rank) printf("%s,%s,%d,%d,%d,%d,%d,%d,%d,%d,%.9g,%.9g,%.9g,%.9g,%.9g,%zu,%zu,%zu,%zu\n",
+            ohio_name(a),ohio_name(info.selected),p,info.nodes,info.ppn,info.logical_nodes,m,rep,iters,warm,
+            mn,sm/p,mx,setup*1e6,calibration*1e6,info.shared_send_bytes,info.shared_recv_bytes,info.remote_sends_per_node,info.local_scratch_bytes);
+    }
+    ohio_destroy(c); free(s);free(r); MPI_Finalize();return 0;
+}

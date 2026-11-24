@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+#PBS -N ohio-evaluation
+#PBS -l nodes=2:ppn=8
+#PBS -l walltime=01:00:00
+#PBS -j oe
+# Submit from ~/BT2024001/project/ohio; adjust the allocation and PPN together.
+set -euo pipefail
+cd "${PBS_O_WORKDIR:?}"
+required_root="$HOME/BT2024001/project"
+case "$(pwd -P)/" in "$required_root/"*) ;; *) echo 'Wrong project directory' >&2; exit 2;; esac
+: "${PBS_NODEFILE:?}"
+# Use the already-installed Intel 2018 environment; no system changes.
+if type module >/dev/null 2>&1; then module load intel-2018; fi
+PPN=${PPN:-8}
+case "$PPN" in ''|*[!0-9]*) echo 'Invalid PPN' >&2; exit 2;; esac
+if (( PPN < 1 )); then exit 2; fi
+mkdir -p results
+job_dir="results/pbs-${PBS_JOBID:?}"
+mkdir "$job_dir"
+sort -u "$PBS_NODEFILE" > "$job_dir/hosts"
+# Ensure each selected host has at least PPN PBS slots; do not oversubscribe.
+awk -v q="$PPN" '{counts[$0]++} END {for(h in counts) if(counts[h]<q) exit 1}' "$PBS_NODEFILE"
+NODES=$(wc -l < "$job_dir/hosts" | tr -d ' ')
+RANKS=$(( NODES * PPN ))
+export I_MPI_PIN=1
+export I_MPI_PIN_DOMAIN=core
+export I_MPI_FABRICS=${I_MPI_FABRICS:-shm:ofa}
+export I_MPI_DEBUG=5
+bash scripts/cluster_probe.sh > "$job_dir/environment.txt" 2>&1
+make MPICC=mpicc CC=mpicc
+mpiexec -f "$job_dir/hosts" -ppn "$PPN" -n "$RANKS" ./build/test_mpi 0 1 > "$job_dir/correctness.log" 2>&1
+python3 scripts/run_matrix.py --launcher "mpiexec -f $job_dir/hosts -ppn $PPN" \
+    --ranks "$RANKS" --expect-nodes "$NODES" --expect-ppn "$PPN" \
+    --output "$job_dir/measurements"
+python3 scripts/analyze.py "$job_dir/measurements/raw.csv" --output "$job_dir/analysis"
+# Review MPI debug logs to confirm RDMA fabric, physical topology and binding.

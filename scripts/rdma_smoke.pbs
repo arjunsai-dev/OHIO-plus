@@ -1,0 +1,40 @@
+#!/bin/bash
+#PBS -N ohio-rdma
+#PBS -l nodes=2:ppn=2
+#PBS -l walltime=00:20:00
+#PBS -j oe
+set -eu
+cd "${PBS_O_WORKDIR:?}"
+case "$(pwd -P)" in "$HOME"/BT2024001/project/ohio-run-*) ;; *) exit 2;; esac
+exec > evidence/job.log 2>&1
+trap 'echo $? > evidence/exit-code' EXIT
+if type module >/dev/null 2>&1; then module load intel-2018; fi
+sort -u "$PBS_NODEFILE" > hosts
+test "$(wc -l < hosts)" -eq 2
+awk '{n[$1]++} END {for(h in n) if(n[h]<2) exit 1}' "$PBS_NODEFILE"
+export I_MPI_FABRICS=shm:ofa I_MPI_FALLBACK=0 I_MPI_DEBUG=5 I_MPI_PIN=1
+make MPICC=mpicc CC=mpicc all
+launch=(mpiexec -f hosts -ppn 2 -n 4)
+"${launch[@]}" hostname > evidence/ranks.log
+counter='
+found=0
+for p in /sys/class/infiniband/*/ports/*; do
+    [ -r "$p/state" ] || continue
+    state=$(cat "$p/state") || exit 1
+    tx=$(cat "$p/counters/port_xmit_data") || exit 1
+    rx=$(cat "$p/counters/port_rcv_data") || exit 1
+    echo "$(hostname) $p state=$state tx=$tx rx=$rx"
+    found=1
+done
+[ "$found" = 1 ] || { echo "$(hostname) has no readable InfiniBand port" >&2; exit 1; }
+'
+mpiexec -f hosts -ppn 1 -n 2 bash -ec "$counter" > evidence/before
+"${launch[@]}" ./build/test_mpi 0 1 > evidence/correctness.log 2>&1
+export I_MPI_DEBUG=0
+for a in mpi serial v1 v2 v3 adaptive bruck pairwise; do
+  for m in 64 128 256 512 1024; do
+    "${launch[@]}" ./build/ohio_bench --algorithm "$a" --bytes "$m" --warmup 20 --iterations 100 --repeats 1 > "evidence/$a-$m.log" 2>&1
+  done
+done
+"${launch[@]}" ./build/transpose v3 8 20 > evidence/transpose.log 2>&1
+mpiexec -f hosts -ppn 1 -n 2 bash -ec "$counter" > evidence/after

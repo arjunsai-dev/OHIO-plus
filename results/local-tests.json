@@ -1,0 +1,10 @@
+{
+  "physical_scope": "one host; logical nodes are not network validation",
+  "elapsed_seconds": 0.009281158447265625,
+  "results": [
+    {
+      "status": "fail",
+      "error": "Exit 255: ['/tmp/ohio-mpi-runtime/mpich/5.0.2/bin/mpiexec', '-launcher', 'fork', '-n', '1', 'build/test_mpi', '0']\n\n[mpiexec@Arjuns-MacBook-Air.local] HYDU_sock_listen (lib/utils/sock.c:77): failed to bind to any port\n[mpiexec@Arjuns-MacBook-Air.local] HYDU_sock_create_and_listen_portstr (lib/utils/sock.c:483): unable to listen on port\n[mpiexec@Arjuns-MacBook-Air.local] HYD_pmci_launch_procs (mpiexec/pmiserv_pmci.c:98): unable to create PMI port\n[mpiexec@Arjuns-MacBook-Air.local] main (mpiexec/mpiexec.c:266): process manager returned error launching processes\n"
+    }
+  ]
+}

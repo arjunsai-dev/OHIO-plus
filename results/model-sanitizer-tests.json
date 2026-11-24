@@ -1,0 +1,123 @@
+[
+  {
+    "command": [
+      "./build-model-sanitize/test_model",
+      "1",
+      "0"
+    ],
+    "status": "pass",
+    "seconds": 2.109722852706909,
+    "stdout": "PASS MPI ranks=1 logical_ppn=0: 1728 exchanges per rank; all algorithms, byte oracle, native oracle, guards, reordered/subcommunicators\nMODEL ONLY: passed 1 concurrent logical ranks, ppn=0; not real MPI/network validation\n",
+    "stderr": ""
+  },
+  {
+    "command": [
+      "./build-model-sanitize/test_model",
+      "2",
+      "0"
+    ],
+    "status": "pass",
+    "seconds": 0.33704590797424316,
+    "stdout": "PASS MPI ranks=2 logical_ppn=0: 1728 exchanges per rank; all algorithms, byte oracle, native oracle, guards, reordered/subcommunicators\nMODEL ONLY: passed 2 concurrent logical ranks, ppn=0; not real MPI/network validation\n",
+    "stderr": ""
+  },
+  {
+    "command": [
+      "./build-model-sanitize/test_model",
+      "3",
+      "0"
+    ],
+    "status": "pass",
+    "seconds": 0.5809147357940674,
+    "stdout": "PASS MPI ranks=3 logical_ppn=0: 1728 exchanges per rank; all algorithms, byte oracle, native oracle, guards, reordered/subcommunicators\nMODEL ONLY: passed 3 concurrent logical ranks, ppn=0; not real MPI/network validation\n",
+    "stderr": ""
+  },
+  {
+    "command": [
+      "./build-model-sanitize/test_model",
+      "4",
+      "0"
+    ],
+    "status": "pass",
+    "seconds": 0.7923839092254639,
+    "stdout": "PASS MPI ranks=4 logical_ppn=0: 1728 exchanges per rank; all algorithms, byte oracle, native oracle, guards, reordered/subcommunicators\nMODEL ONLY: passed 4 concurrent logical ranks, ppn=0; not real MPI/network validation\n",
+    "stderr": ""
+  },
+  {
+    "command": [
+      "./build-model-sanitize/test_model",
+      "2",
+      "1"
+    ],
+    "status": "pass",
+    "seconds": 0.40706801414489746,
+    "stdout": "PASS MPI ranks=2 logical_ppn=1: 1728 exchanges per rank; all algorithms, byte oracle, native oracle, guards, reordered/subcommunicators\nMODEL ONLY: passed 2 concurrent logical ranks, ppn=1; not real MPI/network validation\n",
+    "stderr": ""
+  },
+  {
+    "command": [
+      "./build-model-sanitize/test_model",
+      "3",
+      "1"
+    ],
+    "status": "pass",
+    "seconds": 0.5854442119598389,
+    "stdout": "PASS MPI ranks=3 logical_ppn=1: 1728 exchanges per rank; all algorithms, byte oracle, native oracle, guards, reordered/subcommunicators\nMODEL ONLY: passed 3 concurrent logical ranks, ppn=1; not real MPI/network validation\n",
+    "stderr": ""
+  },
+  {
+    "command": [
+      "./build-model-sanitize/test_model",
+      "4",
+      "2"
+    ],
+    "status": "pass",
+    "seconds": 0.9385080337524414,
+    "stdout": "PASS MPI ranks=4 logical_ppn=2: 1728 exchanges per rank; all algorithms, byte oracle, native oracle, guards, reordered/subcommunicators\nMODEL ONLY: passed 4 concurrent logical ranks, ppn=2; not real MPI/network validation\n",
+    "stderr": ""
+  },
+  {
+    "command": [
+      "./build-model-sanitize/test_model",
+      "6",
+      "2"
+    ],
+    "status": "pass",
+    "seconds": 1.6256370544433594,
+    "stdout": "PASS MPI ranks=6 logical_ppn=2: 1728 exchanges per rank; all algorithms, byte oracle, native oracle, guards, reordered/subcommunicators\nMODEL ONLY: passed 6 concurrent logical ranks, ppn=2; not real MPI/network validation\n",
+    "stderr": ""
+  },
+  {
+    "command": [
+      "./build-model-sanitize/test_model",
+      "8",
+      "2"
+    ],
+    "status": "pass",
+    "seconds": 2.4677586555480957,
+    "stdout": "PASS MPI ranks=8 logical_ppn=2: 1728 exchanges per rank; all algorithms, byte oracle, native oracle, guards, reordered/subcommunicators\nMODEL ONLY: passed 8 concurrent logical ranks, ppn=2; not real MPI/network validation\n",
+    "stderr": ""
+  },
+  {
+    "command": [
+      "./build-model-sanitize/test_model",
+      "9",
+      "3"
+    ],
+    "status": "pass",
+    "seconds": 2.9623050689697266,
+    "stdout": "PASS MPI ranks=9 logical_ppn=3: 1728 exchanges per rank; all algorithms, byte oracle, native oracle, guards, reordered/subcommunicators\nMODEL ONLY: passed 9 concurrent logical ranks, ppn=3; not real MPI/network validation\n",
+    "stderr": ""
+  },
+  {
+    "command": [
+      "./build-model-sanitize/test_model",
+      "8",
+      "4"
+    ],
+    "status": "pass",
+    "seconds": 2.409327268600464,
+    "stdout": "PASS MPI ranks=8 logical_ppn=4: 1728 exchanges per rank; all algorithms, byte oracle, native oracle, guards, reordered/subcommunicators\nMODEL ONLY: passed 8 concurrent logical ranks, ppn=4; not real MPI/network validation\n",
+    "stderr": ""
+  }
+]
