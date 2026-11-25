@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #PBS -N ohio-evaluation
-#PBS -l nodes=2:ppn=8
+#PBS -l select=1:ncpus=8:mpiprocs=8:host=compute01+1:ncpus=8:mpiprocs=8:host=compute02+1:ncpus=8:mpiprocs=8:host=compute03+1:ncpus=8:mpiprocs=8:host=compute04
+#PBS -l place=scatter
 #PBS -l walltime=01:00:00
 #PBS -j oe
 # Submit from ~/BT2024001/project/ohio; adjust the allocation and PPN together.
@@ -18,6 +19,10 @@ mkdir -p results
 job_dir="results/pbs-${PBS_JOBID:?}"
 mkdir "$job_dir"
 sort -u "$PBS_NODEFILE" > "$job_dir/hosts"
+awk -F. '$1 !~ /^compute0[1-4]$/ || seen[$1]++ {bad=1} END {exit (bad || NR != 4)}' "$job_dir/hosts" || {
+    echo "Expected PBS hosts compute01 through compute04" >&2
+    exit 1
+}
 # Ensure each selected host has at least PPN PBS slots; do not oversubscribe.
 awk -v q="$PPN" '{counts[$0]++} END {for(h in counts) if(counts[h]<q) exit 1}' "$PBS_NODEFILE"
 NODES=$(wc -l < "$job_dir/hosts" | tr -d ' ')

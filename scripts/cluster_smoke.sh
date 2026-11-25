@@ -32,15 +32,15 @@ def counters(name):
     for line in (p/name).read_text().splitlines():
         fields=line.split()
         if len(fields)>=5 and fields[-3]=='ACTIVE':
-            out[fields[0]]=tuple(map(int,fields[-2:]))
+            out[fields[0]]=tuple(int(v.split("=")[-1]) for v in fields[-2:])
     return out
 a,b=counters('before'),counters('after')
-assert len(a)==2 and a.keys()==b.keys() and all(all(y>x for x,y in zip(a[h],b[h])) for h in a), 'InfiniBand counter evidence incomplete'
+assert len(a)==4 and a.keys()==b.keys() and all(all(y>x for x,y in zip(a[h],b[h])) for h in a), 'InfiniBand counter evidence incomplete'
 assert 'PASS MPI' in (p/'correctness.log').read_text() and 'PASS transpose' in (p/'transpose.log').read_text()
 for f in p.glob('*-[0-9]*.log'):
     lines=[l for l in f.read_text().splitlines() if l.startswith('algorithm,') or l.split(',')[0]==f.name.split('-')[0]]
     row,=csv.DictReader(lines)
-    assert (row['nodes'],row['ppn'],row['logical_nodes'])==('2','2','0')
+    assert (row['nodes'],row['ppn'],row['logical_nodes'])==('4','8','0')
 print('Physical placement, MPI oracle, transpose, and increasing IB counters verified. Inspect Intel MPI startup logs for selected OFA provider.')
 PY
 fi
