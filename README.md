@@ -68,12 +68,12 @@ No script logs into the cluster or submits a job automatically. Only use the aut
 The PBS script enforces that path and requires a compute allocation.
 
 1. Confirm available physical cores and PBS allocation syntax; do not infer cores from `ncpus` alone.
-2. Edit `scripts/benchmark.pbs`: allocation defaults to 2 nodes × 8 slots and `PPN=8`.
+2. Edit `scripts/benchmark.pbs`: allocation defaults to 7 nodes (compute00 through compute06) × 8 slots and `PPN=8`.
 3. Submit from the `ohio` directory: `qsub scripts/benchmark.pbs`.
 4. Inspect environment and Intel MPI debug output to confirm RDMA, binding, node count and equal PPN.
    The template uses the documented Intel-2018 `shm:ofa` setting. If unsupported, verify a working
    RDMA provider with the administrator rather than silently accepting a TCP fallback.
-5. Repeat for 2, 4 and 8 nodes and PPN 2, 4, 8, then higher verified physical-core counts.
+5. Repeat for 2, 4 and 7 nodes and PPN 2, 4, 8, then higher verified physical-core counts.
 6. Keep every raw run, job configuration and failed run. Use distinct output folders for each MPI
    library, build, fabric and configuration. Do not merge incompatible environments in analysis.
 

@@ -1,7 +1,8 @@
 #!/bin/bash
 #PBS -S /bin/bash
 #PBS -N ohio-rdma
-#PBS -l select=1:ncpus=2:mpiprocs=2:host=compute03+1:ncpus=2:mpiprocs=2:host=compute04
+#PBS -l select=1:ncpus=2:mpiprocs=2:host=compute00+1:ncpus=2:mpiprocs=2:host=compute01+1:ncpus=2:mpiprocs=2:host=compute02+1:ncpus=2:mpiprocs=2:host=compute03+1:ncpus=2:mpiprocs=2:host=compute04+1:ncpus=2:mpiprocs=2:host=compute05+1:ncpus=2:mpiprocs=2:host=compute06
+#PBS -l place=scatter
 #PBS -l walltime=00:20:00
 set -eu
 set -o pipefail
@@ -23,12 +24,18 @@ cd "$work"
 if ! type module >/dev/null 2>&1; then source /etc/profile.d/modules.sh; fi
 if type module >/dev/null 2>&1; then module load intel-2018; fi
 sort -u "$PBS_NODEFILE" > hosts
-test "$(wc -l < hosts)" -eq 2
-awk '{n[$1]++} END {for(h in n) if(n[h]<2) exit 1}' "$PBS_NODEFILE"
+nodes=$(wc -l < hosts)
+ppn=2
+ranks=$((nodes * ppn))
+awk -F. '$1 !~ /^compute0[0-6]$/ || seen[$1]++ {bad=1} END {exit (bad || NR != 7)}' hosts || {
+    echo "Expected PBS hosts compute00 through compute06" >&2
+    exit 1
+}
+awk '{n[$1]++} END {for(h in n) if(n[h]!=2) exit 1}' "$PBS_NODEFILE"
 export I_MPI_FABRICS=shm:ofa I_MPI_FALLBACK=0 I_MPI_DEBUG=5 I_MPI_PIN=1
 make MPICC=mpicc CC=mpicc all
-launch=(mpiexec -f hosts -ppn 2 -n 4)
-echo "Rank placement (4 ranks across 2 nodes)"
+launch=(mpiexec -f hosts -ppn "$ppn" -n "$ranks")
+echo "Rank placement ($ranks ranks across $nodes nodes)"
 "${launch[@]}" hostname
 counter='
 found=0
@@ -42,35 +49,57 @@ for p in /sys/class/infiniband/*/ports/*; do
 done
 [ "$found" = 1 ] || { echo "$(hostname) has no readable InfiniBand port" >&2; exit 1; }
 '
-mpiexec -f hosts -ppn 1 -n 2 bash -ec "$counter"
+mpiexec -f hosts -ppn 1 -n "$nodes" bash -ec "$counter"
 echo "Checking all-to-all correctness"
 "${launch[@]}" ./build/test_mpi 0 1
 export I_MPI_DEBUG=0
-algorithms="mpi serial v1 v2 v3 adaptive bruck pairwise"
+unset I_MPI_ADJUST_ALLTOALL
+algorithms="mpi mpi-bruck mpi-nonblocking mpi-pairwise mpi-plum serial v1 v2 v3 adaptive bruck pairwise"
 sizes="64 128 256 512 1024"
 for a in $algorithms; do
+  driver=$a
+  bench_launch=("${launch[@]}")
+  id=0
+  case "$a" in
+    mpi-bruck) id=1 ;;
+    mpi-nonblocking) id=2 ;;
+    mpi-pairwise) id=3 ;;
+    mpi-plum) id=4 ;;
+  esac
+  if [[ $a == mpi-* ]]; then
+    driver=mpi
+    bench_launch+=(-genv I_MPI_ADJUST_ALLTOALL "$id")
+  fi
   echo "Benchmarking $a (bytes per peer: $sizes)"
   for m in $sizes; do
-    "${launch[@]}" ./build/ohio_bench --algorithm "$a" --bytes "$m" --warmup 20 --iterations 100 --repeats 1 |
-      awk -F, -v alg="$a" -v size="$m" '
+    "${bench_launch[@]}" ./build/ohio_bench --algorithm "$driver" --bytes "$m" --warmup 20 --iterations 100 --repeats 1 |
+      awk -F, -v alg="$a" -v driver="$driver" -v id="$id" -v size="$m" -v ranks="$ranks" -v nodes="$nodes" -v ppn="$ppn" '
+        /^# I_MPI_ADJUST_ALLTOALL=/ { preset_ok = ($0 == "# I_MPI_ADJUST_ALLTOALL=" id); next }
+        /^# native_alltoall=/ {
+          forced = ($0 ~ /[(]forced[)]$/)
+          if (size == 64) print
+          next
+        }
         /^#/ || /^algorithm,selected,/ { if (alg == "mpi" && size == 64) print; next }
-        $1 == alg && $7 == size && NF == 19 && $13 ~ /^[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?$/ {
-          print >> "timings.csv"
+        $1 == driver && $3 == ranks && $4 == nodes && $5 == ppn && $6 == 0 && $7 == size && NF == 19 && $13 ~ /^[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?$/ {
+          print alg "," $0 >> "timings.csv"
           count++
         }
         { print }
-        END { if (count != 1) { print "Expected one timing row for", alg, size > "/dev/stderr"; exit 1 } }
+        END { if (count != 1 || (id && !(preset_ok && forced))) { print "Invalid timing row or MPI preset for", alg, size > "/dev/stderr"; exit 1 } }
       '
   done
 done
 "${launch[@]}" ./build/transpose v3 8 20
-mpiexec -f hosts -ppn 1 -n 2 bash -ec "$counter"
+mpiexec -f hosts -ppn 1 -n "$nodes" bash -ec "$counter"
 echo
-echo "All-to-all comparison | 4 ranks, 2 nodes, 2 ranks per node"
+echo "All-to-all comparison | $ranks ranks, $nodes nodes, $ppn ranks per node"
+echo "mpi = automatic (internal choice unavailable). mpi-* = forced Intel MPI algorithms."
+echo "mpi-nonblocking = Isend/Irecv + Waitall. Adaptive compares automatic MPI with V3."
 echo "Microseconds per call on the slowest rank (lower is faster)"
 echo "Each column is bytes per peer. Each cell averages 100 calls after 20 warmups."
 awk -F, -v algorithms="$algorithms" -v sizes="$sizes" '
-  { latency[$1,$7]=$13; if ($1=="adaptive") choice[$7]=$2 }
+  { latency[$1,$8]=$14; if ($1=="adaptive") choice[$8]=$3 }
   END {
     n=split(sizes, b, " ")
     rows=split(algorithms, a, " ")

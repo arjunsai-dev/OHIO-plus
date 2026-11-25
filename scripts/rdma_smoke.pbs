@@ -1,6 +1,7 @@
 #!/bin/bash
 #PBS -N ohio-rdma
-#PBS -l nodes=2:ppn=2
+#PBS -l select=1:ncpus=2:mpiprocs=2:host=compute00+1:ncpus=2:mpiprocs=2:host=compute01+1:ncpus=2:mpiprocs=2:host=compute02+1:ncpus=2:mpiprocs=2:host=compute03+1:ncpus=2:mpiprocs=2:host=compute04+1:ncpus=2:mpiprocs=2:host=compute05+1:ncpus=2:mpiprocs=2:host=compute06
+#PBS -l place=scatter
 #PBS -l walltime=00:20:00
 #PBS -j oe
 set -eu
@@ -10,11 +11,17 @@ exec > evidence/job.log 2>&1
 trap 'echo $? > evidence/exit-code' EXIT
 if type module >/dev/null 2>&1; then module load intel-2018; fi
 sort -u "$PBS_NODEFILE" > hosts
-test "$(wc -l < hosts)" -eq 2
-awk '{n[$1]++} END {for(h in n) if(n[h]<2) exit 1}' "$PBS_NODEFILE"
+nodes=$(wc -l < hosts)
+ppn=2
+ranks=$((nodes * ppn))
+awk -F. '$1 !~ /^compute0[0-6]$/ || seen[$1]++ {bad=1} END {exit (bad || NR != 7)}' hosts || {
+    echo "Expected PBS hosts compute00 through compute06" >&2
+    exit 1
+}
+awk '{n[$1]++} END {for(h in n) if(n[h]!=2) exit 1}' "$PBS_NODEFILE"
 export I_MPI_FABRICS=shm:ofa I_MPI_FALLBACK=0 I_MPI_DEBUG=5 I_MPI_PIN=1
 make MPICC=mpicc CC=mpicc all
-launch=(mpiexec -f hosts -ppn 2 -n 4)
+launch=(mpiexec -f hosts -ppn "$ppn" -n "$ranks")
 "${launch[@]}" hostname > evidence/ranks.log
 counter='
 found=0
@@ -28,7 +35,7 @@ for p in /sys/class/infiniband/*/ports/*; do
 done
 [ "$found" = 1 ] || { echo "$(hostname) has no readable InfiniBand port" >&2; exit 1; }
 '
-mpiexec -f hosts -ppn 1 -n 2 bash -ec "$counter" > evidence/before
+mpiexec -f hosts -ppn 1 -n "$nodes" bash -ec "$counter" > evidence/before
 "${launch[@]}" ./build/test_mpi 0 1 > evidence/correctness.log 2>&1
 export I_MPI_DEBUG=0
 for a in mpi serial v1 v2 v3 adaptive bruck pairwise; do
@@ -37,4 +44,4 @@ for a in mpi serial v1 v2 v3 adaptive bruck pairwise; do
   done
 done
 "${launch[@]}" ./build/transpose v3 8 20 > evidence/transpose.log 2>&1
-mpiexec -f hosts -ppn 1 -n 2 bash -ec "$counter" > evidence/after
+mpiexec -f hosts -ppn 1 -n "$nodes" bash -ec "$counter" > evidence/after

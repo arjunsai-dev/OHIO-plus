@@ -62,6 +62,19 @@ int main(int argc,char **argv) {
         MPI_Get_library_version(lib,&len);
         for(int i=0;i<len;++i) if(lib[i]=='\n'||lib[i]=='\r') lib[i]=' ';
         printf("# mpi_library=%.*s\n",len,lib);
+        if(a==OHIO_MPI || a==OHIO_ADAPTIVE) {
+            const char *setting=getenv("I_MPI_ADJUST_ALLTOALL");
+            const char *mode="library-selected (internal algorithm unavailable)";
+            if(strstr(lib,"Intel(R) MPI Library 2018") && setting && *setting) {
+                if(!strcmp(setting,"1")) mode="Bruck (forced)";
+                else if(!strcmp(setting,"2")) mode="Isend/Irecv + Waitall (forced)";
+                else if(!strcmp(setting,"3")) mode="pairwise exchange (forced)";
+                else if(!strcmp(setting,"4")) mode="Plum (forced)";
+                else if(strcmp(setting,"0")) mode="custom Intel selection rule";
+                printf("# I_MPI_ADJUST_ALLTOALL=%s\n",setting);
+            }
+            printf("# native_alltoall=%s\n",mode);
+        }
         printf("# timer_resolution_seconds=%.12g\n",MPI_Wtick());
         printf("# timing=mean local time per call in a batch; reduced across ranks; barriers outside timed batches\n");
         puts("algorithm,selected,ranks,nodes,ppn,logical_nodes,bytes,repeat,iterations,warmup,min_rank_us,mean_rank_us,max_rank_us,setup_us,calibration_us,shared_send_bytes,shared_recv_bytes,remote_sends_per_node,local_scratch_bytes");
