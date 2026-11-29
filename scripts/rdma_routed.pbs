@@ -1,16 +1,19 @@
 #!/bin/bash
 #PBS -S /bin/bash
 #PBS -N ohio-rdma
-#PBS -l select=1:ncpus=8:mpiprocs=8:host=compute01+1:ncpus=8:mpiprocs=8:host=compute02+1:ncpus=8:mpiprocs=8:host=compute03+1:ncpus=8:mpiprocs=8:host=compute04
-#PBS -l place=scatter
-#PBS -l walltime=00:20:00
+#PBS -l select=1:ncpus=40:mpiprocs=40:host=compute00+1:ncpus=40:mpiprocs=40:host=compute05
+#PBS -l place=scatter:excl
+#PBS -l walltime=01:00:00
 set -eu
 set -o pipefail
 cd /home/student4/BT2024001/project/ohio-run-20261123-104956-87494
 case "$(pwd -P)" in /home/student4/BT2024001/project/ohio-run-*) ;; *) exit 2;; esac
 exec </dev/null 2>&1
 algorithms="mpi mpi-bruck mpi-nonblocking mpi-pairwise mpi-plum serial v1 v2 v3 adaptive bruck pairwise"
-sizes="64 128 256 512 1024"
+sizes="16 32 64 128 256 512 1024"
+ppn=unknown
+nodes=unknown
+ranks=unknown
 results=$(mktemp -d "$PWD/job-work/results.${PBS_JOBID:-local}.XXXXXXXX")
 chmod 755 "$results"
 touch "$results/timings.csv"
@@ -18,17 +21,22 @@ echo "Results: $results"
 exec 3>&1 >"$results/run.log" 2>&1
 summary() {
 echo
-echo "All-to-all comparison | requested 32 ranks, 4 nodes, 8 ranks per node"
+echo "All-to-all comparison | $ranks ranks, $nodes nodes, $ppn ranks per node"
 echo "mpi = automatic (internal choice unavailable). mpi-* = forced Intel MPI algorithms."
 echo "mpi-nonblocking = Isend/Irecv + Waitall. Adaptive compares automatic MPI with V3."
 echo "Microseconds per call on the slowest rank (lower is faster)"
-echo "Each column is bytes per peer. Each cell averages 100 calls after 20 warmups."
+echo "Each column is bytes per peer. Median of three 100-call batches. Each batch has 100 path-specific warmups. Native startup warmups: 100."
 awk -F, -v algorithms="$algorithms" -v sizes="$sizes" '
-  { latency[$1,$8]=$14; if ($1=="adaptive") choice[$8]=$3 }
+  { k=$1 SUBSEP $8; count[k]++; sample[k,count[k]]=$14+0; if ($1=="adaptive") choice[$8]=$3 }
   END {
+    for(k in count) if(count[k]==3) {
+      x=sample[k,1]; y=sample[k,2]; z=sample[k,3]
+      latency[k]=(x<y ? (y<z ? y : (x<z ? z : x)) : (x<z ? x : (y<z ? z : y)))
+      complete++
+    }
     n=split(sizes, b, " ")
     rows=split(algorithms, a, " ")
-    printf "Validated measurements: %d/%d (N/A = missing)\n", NR, n*rows
+    printf "Validated measurements: %d/%d (N/A = missing)\n", complete, n*rows
     printf "%-16s", "Algorithm"
     for (j=1;j<=n;j++) printf "%10s", b[j] " B"
     print ""
@@ -41,7 +49,7 @@ awk -F, -v algorithms="$algorithms" -v sizes="$sizes" '
     for (j=1;j<=n;j++) printf "%10s", (b[j] in choice ? choice[b[j]] : "N/A")
     print ""
     print "\nV3 comparison (speedup > 1 means V3 wins)"
-    printf "%8s %12s %12s %12s %18s\n","Bytes","MPI us","V3 us","MPI/V3","Fastest measured"
+    printf "%8s %12s %12s %12s %12s %14s %18s\n","Bytes","MPI us","V3 us","MPI/V3","Bruck/V3","Intel Bruck/V3","Fastest measured"
     for (j=1;j<=n;j++) {
       size=b[j]; best=""
       for (i=1;i<=rows;i++) {
@@ -49,10 +57,12 @@ awk -F, -v algorithms="$algorithms" -v sizes="$sizes" '
         if ((alg,size) in latency && (best=="" || latency[alg,size]+0 < latency[best,size]+0)) best=alg
       }
       mpi=latency["mpi",size]; v3=latency["v3",size]
-      printf "%8s %12s %12s %12s %18s\n",size,(mpi ? sprintf("%.3f",mpi) : "N/A"),(v3 ? sprintf("%.3f",v3) : "N/A"),(mpi && v3 ? sprintf("%.2fx",mpi/v3) : "N/A"),(best ? best : "N/A")
+      bruck=latency["bruck",size]; intel_bruck=latency["mpi-bruck",size]
+      printf "%8s %12s %12s %12s %12s %14s %18s\n",size,(mpi ? sprintf("%.3f",mpi) : "N/A"),(v3 ? sprintf("%.3f",v3) : "N/A"),(mpi && v3 ? sprintf("%.2fx",mpi/v3) : "N/A"),(bruck && v3 ? sprintf("%.2fx",bruck/v3) : "N/A"),(intel_bruck && v3 ? sprintf("%.2fx",intel_bruck/v3) : "N/A"),(best ? best : "N/A")
     }
   }
 ' "$results/timings.csv"
+if [[ -s "$results/selection.txt" ]]; then cat "$results/selection.txt"; fi
 }
 work=
 finish() {
@@ -72,18 +82,25 @@ if ! type module >/dev/null 2>&1; then source /etc/profile.d/modules.sh; fi
 if type module >/dev/null 2>&1; then module load intel-2018; fi
 sort -u "$PBS_NODEFILE" > hosts
 nodes=$(wc -l < hosts)
-ppn=8
+ppn=$(awk -v h="$(head -1 hosts)" '$0==h {n++} END {print n}' "$PBS_NODEFILE")
 ranks=$((nodes * ppn))
-awk -F. '$1 !~ /^compute0[1-4]$/ || seen[$1]++ {bad=1} END {exit (bad || NR != 4)}' hosts || {
-    echo "Expected PBS hosts compute01 through compute04" >&2
+awk -F. '$1 !~ /^compute0[05]$/ || seen[$1]++ {bad=1} END {exit (bad || NR != 2)}' hosts || {
+    echo "Expected compute00 and compute05" >&2
     exit 1
 }
+case "$ppn" in 10|20|30|40) ;; *) echo "Unexpected allocation: $ppn PPN" >&2; exit 1;; esac
 awk -v q="$ppn" '{n[$1]++} END {for(h in n) if(n[h]!=q) exit 1}' "$PBS_NODEFILE"
-export I_MPI_FABRICS=shm:ofa I_MPI_FALLBACK=0 I_MPI_DEBUG=5 I_MPI_PIN=1 I_MPI_PIN_DOMAIN=core
+export I_MPI_FABRICS=shm:ofa I_MPI_FALLBACK=0 I_MPI_DEBUG=5 I_MPI_PIN=1
+mpiexec -f hosts -ppn 1 -n "$nodes" bash -ec 'echo "Host $(hostname)"; lscpu; lscpu -p=SOCKET,CORE,CPU' > "$results/topology.txt"
+# A PBS slot may be an SMT thread. Bind one rank per core where both hosts
+# have enough cores, otherwise use individual hardware threads.
+min_cores=$(mpiexec -f hosts -ppn 1 -n "$nodes" bash -ec 'lscpu -p=SOCKET,CORE | sed "/^#/d" | sort -u | wc -l' |
+    awk '/^[[:space:]]*[0-9]+[[:space:]]*$/ {if(!n++ || $1<m)m=$1} END {if(n!=2 || m<1)exit 1; print m}')
+export I_MPI_PIN_DOMAIN=core
+if (( ppn > min_cores )); then export I_MPI_PIN_DOMAIN=1 I_MPI_PIN_CELL=unit; fi
+echo "Pin domain: $I_MPI_PIN_DOMAIN, minimum physical cores per host: $min_cores"
 make MPICC=mpicc CC=mpicc all
 launch=(mpiexec -f hosts -ppn "$ppn" -n "$ranks")
-echo "Rank placement ($ranks ranks across $nodes nodes)"
-"${launch[@]}" hostname
 counter='
 found=0
 for p in /sys/class/infiniband/*/ports/*; do
@@ -98,7 +115,19 @@ done
 '
 mpiexec -f hosts -ppn 1 -n "$nodes" bash -ec "$counter"
 echo "Checking all-to-all correctness"
-"${launch[@]}" ./build/test_mpi 0 1
+"${launch[@]}" ./build/test_mpi 0 1 | tee "$results/correctness.log"
+awk '/^binding /' "$results/correctness.log" > "$results/bindings.txt"
+awk -v q="$ppn" -v hosts="$nodes" '{
+    n[$2]++
+    nmask=split($3,mask,",")
+    if(!nmask) bad=1
+    for(i=1;i<=nmask;i++) {
+        if(mask[i] !~ /^[0-9]+(-[0-9]+)?$/) {bad=1; continue}
+        len=split(mask[i],part,"-"); last=(len==1 ? part[1] : part[2])+0
+        for(cpu=part[1]+0;cpu<=last;cpu++) if(seen[$2,cpu]++) bad=1
+    }
+} END {for(h in n){hosts--; if(n[h]!=q)bad=1} exit (bad || hosts!=0)}' "$results/bindings.txt" ||
+    { echo "Missing or overlapping MPI rank bindings"; exit 1; }
 export I_MPI_DEBUG=0
 unset I_MPI_ADJUST_ALLTOALL
 for a in $algorithms; do
@@ -117,8 +146,9 @@ for a in $algorithms; do
   fi
   echo "Benchmarking $a (bytes per peer: $sizes)"
   for m in $sizes; do
-    "${bench_launch[@]}" ./build/ohio_bench --algorithm "$driver" --bytes "$m" --warmup 20 --iterations 100 --repeats 1 > current.log || { cat current.log; exit 1; }
+    "${bench_launch[@]}" ./build/ohio_bench --algorithm "$driver" --bytes "$m" --warmup 100 --iterations 100 --repeats 3 > current.log || { cat current.log; exit 1; }
     cat current.log
+    if [[ $a == adaptive ]]; then sed -n '/^# paired_selection /p' current.log >> "$results/selection.txt"; fi
 
       awk -F, -v alg="$a" -v output="$results/timings.csv" -v driver="$driver" -v id="$id" -v size="$m" -v ranks="$ranks" -v nodes="$nodes" -v ppn="$ppn" '
         /^# I_MPI_ADJUST_ALLTOALL=/ { preset_ok = ($0 == "# I_MPI_ADJUST_ALLTOALL=" id); next }
@@ -129,11 +159,11 @@ for a in $algorithms; do
         }
         /^#/ || /^algorithm,selected,/ { if (alg == "mpi" && size == 64) print; next }
         $1 == driver && $3 == ranks && $4 == nodes && $5 == ppn && $6 == 0 && $7 == size && NF == 19 && $13 ~ /^[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?$/ {
-          row=alg "," $0
+          rows[count+1]=alg "," $0
           count++
         }
         { print }
-        END { if (count != 1 || (id && !(preset_ok && forced))) { print "Invalid timing row or MPI preset for", alg, size > "/dev/stderr"; exit 1 } print row >> output }
+        END { if (count != 3 || (id && !(preset_ok && forced))) { print "Invalid timing row or MPI preset for", alg, size > "/dev/stderr"; exit 1 } for(i=1;i<=3;i++) print rows[i] >> output }
       ' current.log
   done
 done

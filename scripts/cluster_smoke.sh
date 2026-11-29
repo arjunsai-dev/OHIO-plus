@@ -40,7 +40,7 @@ assert 'PASS MPI' in (p/'correctness.log').read_text() and 'PASS transpose' in (
 for f in p.glob('*-[0-9]*.log'):
     lines=[l for l in f.read_text().splitlines() if l.startswith('algorithm,') or l.split(',')[0]==f.name.split('-')[0]]
     row,=csv.DictReader(lines)
-    assert (row['nodes'],row['ppn'],row['logical_nodes'])==('4','8','0')
+    assert (row['nodes'],row['ppn'],row['logical_nodes'])==('4','20','0')
 print('Physical placement, MPI oracle, transpose, and increasing IB counters verified. Inspect Intel MPI startup logs for selected OFA provider.')
 PY
 fi

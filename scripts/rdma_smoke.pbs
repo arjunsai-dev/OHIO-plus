@@ -1,6 +1,6 @@
 #!/bin/bash
 #PBS -N ohio-rdma
-#PBS -l select=1:ncpus=8:mpiprocs=8:host=compute01+1:ncpus=8:mpiprocs=8:host=compute02+1:ncpus=8:mpiprocs=8:host=compute03+1:ncpus=8:mpiprocs=8:host=compute04
+#PBS -l select=1:ncpus=20:mpiprocs=20:host=compute01+1:ncpus=20:mpiprocs=20:host=compute02+1:ncpus=20:mpiprocs=20:host=compute03+1:ncpus=20:mpiprocs=20:host=compute04
 #PBS -l place=scatter
 #PBS -l walltime=00:20:00
 #PBS -j oe
@@ -12,7 +12,7 @@ trap 'echo $? > evidence/exit-code' EXIT
 if type module >/dev/null 2>&1; then module load intel-2018; fi
 sort -u "$PBS_NODEFILE" > hosts
 nodes=$(wc -l < hosts)
-ppn=8
+ppn=20
 ranks=$((nodes * ppn))
 awk -F. '$1 !~ /^compute0[1-4]$/ || seen[$1]++ {bad=1} END {exit (bad || NR != 4)}' hosts || {
     echo "Expected PBS hosts compute01 through compute04" >&2

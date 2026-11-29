@@ -25,9 +25,10 @@ int main(int argc,char **argv) {
     if(ohio_create(MPI_COMM_WORLD,(size_t)b*(size_t)b*sizeof(double),a,q,0,&c)!=MPI_SUCCESS) die("context failed");
     memset(send,0,len*sizeof(double));
     double calibration=0;
-    if(a==OHIO_ADAPTIVE) { double t=MPI_Wtime(); ohio_calibrate(c,send,recv,5,20); calibration=MPI_Wtime()-t; }
-    MPI_Barrier(MPI_COMM_WORLD); double t=MPI_Wtime();
-    for(int it=0;it<iters;++it) {
+    if(a==OHIO_ADAPTIVE) { double t=MPI_Wtime(); ohio_calibrate(c,send,recv,100,100); calibration=MPI_Wtime()-t; }
+    double t=0;
+    for(int it=-100;it<iters;++it) {
+        if(it==0) { MPI_Barrier(MPI_COMM_WORLD); t=MPI_Wtime(); }
         for(int d=0;d<p;++d) for(int i=0;i<b;++i)
             memcpy(send+((size_t)d*(size_t)b+(size_t)i)*(size_t)b,
                    in+(size_t)i*n+(size_t)d*(size_t)b,(size_t)b*sizeof(double));

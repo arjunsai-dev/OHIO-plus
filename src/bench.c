@@ -41,6 +41,8 @@ int main(int argc,char **argv) {
     unsigned char *s=malloc(total?total:1),*r=malloc(total?total:1);
     if(!s||!r) fail("buffer allocation failed");
     for(int d=0;d<p;++d) for(size_t k=0;k<(size_t)m;++k) s[(size_t)d*(size_t)m+k]=pattern(rank,d,k);
+    for(int i=0;i<warm;++i)
+        if(MPI_Alltoall(s,m,MPI_BYTE,r,m,MPI_BYTE,MPI_COMM_WORLD)!=MPI_SUCCESS) fail("startup warmup failed");
     MPI_Barrier(MPI_COMM_WORLD); double start=MPI_Wtime(); ohio_context *c=NULL;
     int e=ohio_create(MPI_COMM_WORLD,(size_t)m,a,q,interleave,&c);
     if(e!=MPI_SUCCESS) fail("context creation failed: check equal ranks/node, counts, MPI shared windows");
@@ -49,7 +51,7 @@ int main(int argc,char **argv) {
     double calibration=0;
     if(a==OHIO_ADAPTIVE) {
         MPI_Barrier(MPI_COMM_WORLD); start=MPI_Wtime();
-        if(ohio_calibrate(c,s,r,5,20)!=MPI_SUCCESS) fail("calibration failed");
+        if(ohio_calibrate(c,s,r,warm,iters)!=MPI_SUCCESS) fail("calibration failed");
         double local=MPI_Wtime()-start;
         MPI_Allreduce(&local,&calibration,1,MPI_DOUBLE,MPI_MAX,MPI_COMM_WORLD);
     }
@@ -75,6 +77,7 @@ int main(int argc,char **argv) {
             }
             printf("# native_alltoall=%s\n",mode);
         }
+        if(a==OHIO_ADAPTIVE) printf("# paired_selection bytes=%d median_mpi_minus_v3_us=%.4f v3_wins=%d/6 selected=%s calibration_us=%.2f\n",m,info.paired_gain_us,info.v3_wins,ohio_name(info.selected),calibration*1e6);
         printf("# timer_resolution_seconds=%.12g\n",MPI_Wtick());
         printf("# timing=mean local time per call in a batch; reduced across ranks; barriers outside timed batches\n");
         puts("algorithm,selected,ranks,nodes,ppn,logical_nodes,bytes,repeat,iterations,warmup,min_rank_us,mean_rank_us,max_rank_us,setup_us,calibration_us,shared_send_bytes,shared_recv_bytes,remote_sends_per_node,local_scratch_bytes");

@@ -10,11 +10,50 @@ static unsigned char pattern(int src,int dst,size_t k,int epoch) {
         (uint64_t)k*UINT64_C(0xbf58476d1ce4e5b9) ^ (uint64_t)epoch*UINT64_C(0x94d049bb133111eb);
     x^=x>>30; x*=UINT64_C(0xbf58476d1ce4e5b9); x^=x>>27; return (unsigned char)(x^(x>>32));
 }
+/* Exercise the production local-only path on each physical shared domain.
+ * Every peer supplies a different value on each call, including back-to-back
+ * exchanges with no reference collective between them. */
+static void check_shared_domain(int rank) {
+    MPI_Comm local;
+    CHECK(MPI_Comm_split_type(MPI_COMM_WORLD,MPI_COMM_TYPE_SHARED,rank,MPI_INFO_NULL,&local)==MPI_SUCCESS);
+    int me,peers;
+    MPI_Comm_rank(local,&me);
+    MPI_Comm_size(local,&peers);
+    ohio_context *ctx=NULL;
+    CHECK(ohio_create(local,sizeof(int),OHIO_V3,0,0,&ctx)==MPI_SUCCESS);
+    ohio_info info;
+    ohio_get_info(ctx,&info);
+    CHECK(info.nodes==1 && info.ppn==peers && info.remote_sends_per_node==0);
+    int *send=malloc((size_t)peers*sizeof(int)), *recv=malloc((size_t)peers*sizeof(int));
+    CHECK(send && recv);
+    for(int epoch=0;epoch<8;++epoch) {
+        for(int d=0;d<peers;++d) send[d]=epoch+8*(me*peers+d);
+        CHECK(ohio_exchange(ctx,send,recv)==MPI_SUCCESS);
+        for(int src=0;src<peers;++src) CHECK(recv[src]==epoch+8*(src*peers+me));
+    }
+    if(me==0) printf("PASS V3 shared window: leader world rank=%d peers=%d epochs=8 remote sends=0\n",rank,peers);
+    free(send); free(recv);
+    ohio_destroy(ctx);
+    MPI_Comm_free(&local);
+}
 int main(int argc,char **argv) {
     MPI_Init(&argc,&argv); int rank,p; MPI_Comm_rank(MPI_COMM_WORLD,&rank); MPI_Comm_size(MPI_COMM_WORLD,&p);
+#if defined(__linux__) && !defined(OHIO_TEST_MODEL)
+    char host[MPI_MAX_PROCESSOR_NAME],line[512];
+    int host_length;
+    MPI_Get_processor_name(host,&host_length);
+    FILE *status=fopen("/proc/self/status","r");
+    if(status) {
+        while(fgets(line,sizeof line,status))
+            if(strncmp(line,"Cpus_allowed_list:",18)==0)
+                printf("binding %.*s %s",host_length,host,line+18);
+        fclose(status);
+    }
+#endif
     int q=argc>1?atoi(argv[1]):0;
     int quick=argc>2?atoi(argv[2]):0;
     const size_t sizes[]={0,1,2,3,7,8,31,63,64,127,128,255,256,511,512,1024,4097,65536};
+    check_shared_domain(rank);
     long cases=0;
     for(int order=0;order<3;++order) {
         MPI_Comm comm;
@@ -35,7 +74,7 @@ int main(int argc,char **argv) {
                 size_t block=(size_t)info.ppn*(size_t)info.ppn*m;
                 if(ai>=OHIO_SERIAL) {
                     CHECK(info.shared_send_bytes==(size_t)info.nodes*block);
-                    CHECK(info.shared_recv_bytes==(size_t)(ai>=OHIO_V3?2:info.nodes)*block);
+                    CHECK(info.shared_recv_bytes==(size_t)(ai>=OHIO_V3?(info.nodes>2?2:info.nodes-1):info.nodes)*block);
                 }
                 for(int epoch=0;epoch<4;++epoch) {
                     for(int d=0;d<sz;++d) for(size_t k=0;k<m;++k) s[(size_t)d*m+k]=pattern(r,d,k,epoch);

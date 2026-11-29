@@ -32,12 +32,12 @@ N = nodes, Q = processes per node (PPN), M = bytes per destination rank.
 ## Memory accounting and a paper ambiguity
 
 V1/V2 shared send = N*Q²*M; shared receive = N*Q²*M.
-V3 shared send = N*Q²*M; shared receive = 2*Q²*M.
-Thus V3 total shared payload allocation = (N+2)*Q²*M bytes.
+V3 shared send = N*Q²*M; shared receive = min(2,N-1)*Q²*M.
+Thus V3 total shared payload allocation = (N+min(2,N-1))*Q²*M bytes.
 
 Table III prints `(M+2)*N*PPN²` for V3. That expression is inconsistent with
 Section III-C's two-block receive buffer and the definition of M as message bytes.
-This implementation follows the actual two-block design, not that table expression.
+V3 reads its local block directly from the send window and reserves receive slots only for remote partners.
 Accounting excludes allocator metadata, communicator bookkeeping, request arrays and
 MPI internal buffers. Zero-byte operation may allocate a one-byte sentinel.
 

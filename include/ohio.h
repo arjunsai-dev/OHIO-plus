@@ -14,6 +14,8 @@ typedef struct {
     size_t bytes_per_peer, shared_send_bytes, shared_recv_bytes, local_scratch_bytes;
     size_t remote_sends_per_node; /* algorithmic messages, NOT measured QPs */
     ohio_algorithm selected;
+    double paired_gain_us; /* median MPI minus V3 calibration latency */
+    int v3_wins;
 } ohio_info;
 int ohio_create(MPI_Comm comm, size_t bytes, ohio_algorithm algorithm,
                 int test_ppn, int test_interleave, ohio_context **out);

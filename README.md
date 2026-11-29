@@ -10,7 +10,7 @@ paper, not the authors' source or a patch to their MPI library.
 - A coalesced hierarchical control with overlap disabled (`serial`).
 - V1: rank-major shared send buffer, multiple sends per remote node, pipelined copy/network work.
 - V2: destination-node-major send buffer, one aggregated send per remote node, full receive buffer.
-- V3: V2 send layout and two alternating receive blocks, with pipeline fill/drain.
+- V3: V2 send layout and up to two alternating remote receive blocks. Local peers read the packed send window directly.
 - Adaptive extension: explicitly calibrate native MPI versus V3, then freeze selection.
 - Independent byte oracle, native MPI oracle, guards, repeated messages, reordered ranks,
   subcommunicators, non-power-of-two schedules and collective argument rejection tests.
@@ -63,22 +63,24 @@ calibration are timed separately. MPI library-internal scratch is not measured.
 
 ## Cluster procedure
 
-No script logs into the cluster or submits a job automatically. Only use the authorized
-`~/BT2024001/project` subtree on the cluster. Copy this `ohio/` folder there when authorized.
-The PBS script enforces that path and requires a compute allocation.
+From the active `ohio-run` directory on the PBS login host, submit the density sweep:
 
-1. Confirm available physical cores and PBS allocation syntax; do not infer cores from `ncpus` alone.
-2. Edit `scripts/benchmark.pbs`: allocation defaults to 4 nodes (compute01 through compute04) × 8 slots and `PPN=8`.
-3. Submit from the `ohio` directory: `qsub scripts/benchmark.pbs`.
-4. Inspect environment and Intel MPI debug output to confirm RDMA, binding, node count and equal PPN.
-   The template uses the documented Intel-2018 `shm:ofa` setting. If unsupported, verify a working
-   RDMA provider with the administrator rather than silently accepting a TCP fallback.
-5. Repeat for 2, 4 and 7 nodes and PPN 2, 4, 8, then higher verified physical-core counts.
-6. Keep every raw run, job configuration and failed run. Use distinct output folders for each MPI
-   library, build, fabric and configuration. Do not merge incompatible environments in analysis.
+```sh
+bash scripts/submit_ppn_sweep.sh
+```
 
-The script's 1-hour walltime is an initial request; adjust to queue policy and measured duration.
-Start with a smaller smoke matrix if necessary. Never run performance jobs on the login node.
+The four independent jobs use compute00 and compute05 at 10, 20, 30 and 40 ranks per node.
+Each job requests exclusive placement so concurrent sweep points cannot share the hosts. Both hosts advertise 40 PBS CPUs. The job records physical topology in `topology.txt`,
+captures each MPI rank's allowed CPUs after initialization in `bindings.txt`, and checks
+that their masks are disjoint on each host. Above the measured physical core count,
+it uses hardware-thread pinning. Inspect these files when interpreting SMT results.
+For just the 40-PPN run, submit `qsub scripts/rdma_routed.pbs`.
+
+Each job runs a V3 local-only shared-window test on every node and compares all algorithms
+against a byte oracle and MPI_Alltoall before timing. Results go into a fresh
+`job-work/results.*` directory. The summary reports median slowest-rank latency from
+three 100-call batches per cell. Raw rows and the shared-window PASS lines are retained.
+For a four-node comparison at 20 PPN, `scripts/benchmark.pbs` requests compute01–04.
 
 ## C API
 
@@ -111,8 +113,8 @@ physical nodes. Performance CSV marks this mode `logical_nodes=1`.
 ## Adaptive extension
 
 Create with OHIO_ADAPTIVE and call `ohio_calibrate` before measurements. It tests native MPI
-and V3 in alternating order over three rounds, uses median slowest-rank batch latency, and
-chooses V3 only with a 5% advantage. Selection is identical on every rank and is frozen
+and V3 in alternating order over six paired rounds with equal first-position counts. A positive median paired
+MPI-minus-V3 slowest-rank latency selects V3. A tie selects MPI. Selection is identical on every rank and is frozen
 for subsequent calls. Calibration and evaluation iterations are separate. This is an
 online calibration prototype, not a proven novel research algorithm or an offline model.
 

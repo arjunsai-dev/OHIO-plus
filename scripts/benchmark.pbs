@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #PBS -N ohio-evaluation
-#PBS -l select=1:ncpus=8:mpiprocs=8:host=compute01+1:ncpus=8:mpiprocs=8:host=compute02+1:ncpus=8:mpiprocs=8:host=compute03+1:ncpus=8:mpiprocs=8:host=compute04
+#PBS -l select=1:ncpus=20:mpiprocs=20:host=compute01+1:ncpus=20:mpiprocs=20:host=compute02+1:ncpus=20:mpiprocs=20:host=compute03+1:ncpus=20:mpiprocs=20:host=compute04
 #PBS -l place=scatter
 #PBS -l walltime=01:00:00
 #PBS -j oe
@@ -12,7 +12,7 @@ case "$(pwd -P)/" in "$required_root/"*) ;; *) echo 'Wrong project directory' >&
 : "${PBS_NODEFILE:?}"
 # Use the already-installed Intel 2018 environment; no system changes.
 if type module >/dev/null 2>&1; then module load intel-2018; fi
-PPN=${PPN:-8}
+PPN=${PPN:-20}
 case "$PPN" in ''|*[!0-9]*) echo 'Invalid PPN' >&2; exit 2;; esac
 if (( PPN < 1 )); then exit 2; fi
 mkdir -p results
