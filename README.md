@@ -17,7 +17,7 @@ paper, not the authors' source or a patch to their MPI library.
 - Reproducible benchmark harness, raw CSV/log capture, summary/optional plots, PBS job template.
 - Distributed transpose application kernel, including pack/unpack in its timing.
 
-Read [paper mapping](docs/PAPER_MAPPING.md) and [validation](docs/VALIDATION.md)
+Read [paper mapping](docs/PAPER_MAPPING.md)
 before describing this as a reproduction. Local logical nodes do not validate RDMA.
 
 ## Build

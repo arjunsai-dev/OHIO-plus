@@ -1,0 +1,52 @@
+#!/bin/bash
+#PBS -S /bin/bash
+#PBS -l place=scatter:excl
+#PBS -l walltime=04:00:00
+set -eo pipefail
+# OHIO submission directory
+cd "${OHIO_RUN_DIR:?Use scripts/submit_phase_sweep.sh}"
+[[ -f Makefile && -r src/bench.c && -w job-work ]] || { echo "Missing sources or unwritable job-work in $PWD" >&2; exit 1; }
+[[ $NODES =~ ^[4-7]$ ]]
+awk -F. -v n="$NODES" '$1 !~ /^compute0[0-6]$/ {bad=1} {count[$1]++} END {for(h in count){k++; if(count[h]!=10)bad=1} exit(bad || k!=n)}' "$PBS_NODEFILE"
+umask 022
+dest=$(mktemp -d "$PWD/job-work/phase-$NODES.XXXXXXXX")
+chmod 755 "$dest"
+echo "Results: $dest"
+cp scripts/phase_report.awk "$dest/"
+trap 'status=$?; echo "OHIO exit status: $status | Results: $dest"' EXIT
+cp -R Makefile include src "$dest/"
+cd "$dest"
+sort -u "$PBS_NODEFILE" > hosts
+if ! type module >/dev/null 2>&1; then source /etc/profile.d/modules.sh; fi
+module load intel-2018
+export I_MPI_FABRICS=shm:ofa I_MPI_FALLBACK=0 I_MPI_PIN=1 I_MPI_PIN_DOMAIN=core
+unset I_MPI_ADJUST_ALLTOALL
+launch=(mpiexec -f hosts -ppn 10 -n "$((10*NODES))")
+variants=(mpi v3)
+if (( NODES == 4 )); then variants+=(pipeline); fi
+for variant in "${variants[@]}"; do
+    for mode in latency profile; do
+        [[ $variant == mpi && $mode == profile ]] && continue
+        flags='-O3 -std=c99'
+        [[ $variant == pipeline ]] && flags+=' -DOHIO_PIPELINE_ONLY'
+        [[ $mode == profile ]] && flags+=' -DOHIO_PHASE_PROFILE'
+        build="$variant-$mode"
+        make MPICC=mpicc CC=mpicc BUILD="$build" CFLAGS="$flags" "$build/ohio_bench" >> build.log
+    done
+done
+for rep in 0 1 2 3 4; do
+    for bytes in 16 32 64 128 256 512 1024; do
+        for i in "${!variants[@]}"; do
+            variant=${variants[(i+rep)%${#variants[@]}]}
+            alg=v3
+            [[ $variant == mpi ]] && alg=mpi
+            for mode in latency profile; do
+                [[ $variant == mpi && $mode == profile ]] && continue
+                log="$variant-$mode-$bytes-$rep.log"
+                "${launch[@]}" "./$variant-$mode/ohio_bench" --algorithm "$alg" --bytes "$bytes" --warmup 100 --iterations 500 --repeats 1 > "$log"
+                awk -F, -v a="$alg" -v n="$NODES" '$1==a && $4==n && $5==10 && $6==0 {ok++} END {exit(ok!=1)}' "$log"
+            done
+        done
+    done
+done
+awk -v nodes="$NODES" -f phase_report.awk ./*.log | tee summary.txt

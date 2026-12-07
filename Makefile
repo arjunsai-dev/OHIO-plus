@@ -25,7 +25,7 @@ $(BUILD)/transpose: src/transpose.c $(BUILD)/libohio.a
 $(BUILD)/test_layout: tests/test_layout.c src/layout.c src/layout.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) tests/test_layout.c src/layout.c $(LDFLAGS) -o $@
 test-layout: $(BUILD)/test_layout
-	./$(BUILD)/test_layout
+	$(BUILD)/test_layout
 sanitize-layout:
 	$(MAKE) BUILD=build-sanitize CFLAGS='-O1 -g -std=c99 -Wall -Wextra -Wpedantic -fsanitize=address,undefined -fno-omit-frame-pointer' LDFLAGS='-fsanitize=address,undefined' test-layout
 test: all test-layout

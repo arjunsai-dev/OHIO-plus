@@ -16,6 +16,9 @@ static unsigned char pattern(int src,int dst,size_t k) {
         (uint64_t)(dst+1)*UINT64_C(0xbf58476d1ce4e5b9) ^ (uint64_t)k;
     x^=x>>30; x*=UINT64_C(0xbf58476d1ce4e5b9); return (unsigned char)(x^(x>>27));
 }
+#ifdef OHIO_PHASE_PROFILE
+extern double ohio_phase_seconds[5];
+#endif
 int main(int argc,char **argv) {
     MPI_Init(&argc,&argv); int rank,p; MPI_Comm_rank(MPI_COMM_WORLD,&rank); MPI_Comm_size(MPI_COMM_WORLD,&p);
     ohio_algorithm a=OHIO_V3;
@@ -82,11 +85,35 @@ int main(int argc,char **argv) {
         printf("# timing=mean local time per call in a batch; reduced across ranks; barriers outside timed batches\n");
         puts("algorithm,selected,ranks,nodes,ppn,logical_nodes,bytes,repeat,iterations,warmup,min_rank_us,mean_rank_us,max_rank_us,setup_us,calibration_us,shared_send_bytes,shared_recv_bytes,remote_sends_per_node,local_scratch_bytes");
     }
+#ifdef OHIO_PHASE_PROFILE
+    double clock_cost=0;
+    for(int sample=0;sample<10000;++sample) {
+        double before=MPI_Wtime();
+        clock_cost+=MPI_Wtime()-before;
+    }
+    double worst_clock_cost;
+    MPI_Reduce(&clock_cost,&worst_clock_cost,1,MPI_DOUBLE,MPI_MAX,0,MPI_COMM_WORLD);
+    if(!rank) printf("# max_rank_mean_empty_interval_us=%.6f\n",worst_clock_cost*1e6/10000);
+#endif
     for(int rep=0;rep<reps;++rep) {
         for(int i=0;i<warm;++i) ohio_exchange(c,s,r);
+        #ifdef OHIO_PHASE_PROFILE
+        memset(ohio_phase_seconds,0,sizeof ohio_phase_seconds);
+#endif
         MPI_Barrier(MPI_COMM_WORLD); start=MPI_Wtime();
         for(int i=0;i<iters;++i) ohio_exchange(c,s,r);
         double us=(MPI_Wtime()-start)*1e6/iters,mn,sm,mx;
+#ifdef OHIO_PHASE_PROFILE
+        double *all=malloc((size_t)p*5*sizeof(double));
+        if(!all) fail("profile allocation failed");
+        MPI_Allgather(ohio_phase_seconds,5,MPI_DOUBLE,all,5,MPI_DOUBLE,MPI_COMM_WORLD);
+        if(!rank) for(int n=0;n<p;++n) {
+            printf("# phase_us rep=%d rank=%d pack sync post wait unpack",rep,n);
+            for(int k=0;k<5;++k) printf(" %.6f",all[5*n+k]*1e6/iters);
+            puts("");
+        }
+        free(all);
+#endif
         MPI_Reduce(&us,&mn,1,MPI_DOUBLE,MPI_MIN,0,MPI_COMM_WORLD);
         MPI_Reduce(&us,&sm,1,MPI_DOUBLE,MPI_SUM,0,MPI_COMM_WORLD);
         MPI_Reduce(&us,&mx,1,MPI_DOUBLE,MPI_MAX,0,MPI_COMM_WORLD);

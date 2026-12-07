@@ -74,7 +74,11 @@ int main(int argc,char **argv) {
                 size_t block=(size_t)info.ppn*(size_t)info.ppn*m;
                 if(ai>=OHIO_SERIAL) {
                     CHECK(info.shared_send_bytes==(size_t)info.nodes*block);
-                    CHECK(info.shared_recv_bytes==(size_t)(ai>=OHIO_V3?(info.nodes>4?2:info.nodes-1):info.nodes)*block);
+                    int slots=info.nodes>4?2:info.nodes-1;
+#ifdef OHIO_PIPELINE_ONLY
+                    if(slots>2) slots=2;
+#endif
+                    CHECK(info.shared_recv_bytes==(size_t)(ai>=OHIO_V3?slots:info.nodes)*block);
                 }
                 for(int epoch=0;epoch<4;++epoch) {
                     for(int d=0;d<sz;++d) for(size_t k=0;k<m;++k) s[(size_t)d*m+k]=pattern(r,d,k,epoch);

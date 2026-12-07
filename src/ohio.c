@@ -5,6 +5,20 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef OHIO_PIPELINE_ONLY
+#define concurrent_peers(n) 0
+#else
+#define concurrent_peers(n) ((n)==3 || (n)==4)
+#endif
+
+#ifdef OHIO_PHASE_PROFILE
+/* Per process, used only by the single-threaded profiling benchmark. */
+double ohio_phase_seconds[5];
+#define PHASE(index, action) do { double begin=MPI_Wtime(); action; ohio_phase_seconds[index]+=MPI_Wtime()-begin; } while(0)
+#else
+#define PHASE(index, action) do { action; } while(0)
+#endif
+
 struct ohio_context {
     MPI_Comm world, local, leaders;
     MPI_Win window;
@@ -105,7 +119,7 @@ int ohio_create(MPI_Comm comm,size_t bytes,ohio_algorithm a,
         !ohio_mul((size_t)c->nodes,c->block,&c->send_size);
     if(agree(c->world,bad)) { ohio_destroy(c); return MPI_ERR_COUNT; }
     int double_buffer=a==OHIO_V3 || a==OHIO_ADAPTIVE;
-    int remote_slots=c->nodes>4 ? 2 : c->nodes-1;
+    int remote_slots=concurrent_peers(c->nodes) || c->nodes<3 ? c->nodes-1 : 2;
     if(!ohio_mul((size_t)(double_buffer?remote_slots:c->nodes),c->block,&c->recv_size) ||
        c->send_size>SIZE_MAX-c->recv_size) { ohio_destroy(c); return MPI_ERR_COUNT; }
     total=c->send_size+c->recv_size;
@@ -137,7 +151,7 @@ int ohio_create(MPI_Comm comm,size_t bytes,ohio_algorithm a,
 }
 static unsigned char *receive_block(ohio_context *c,int step,int src) {
     int dbl=c->algorithm==OHIO_V3 || c->algorithm==OHIO_ADAPTIVE;
-    return c->recv_shared+(size_t)(dbl?(c->nodes<=4 ? step-1 : (step-1)%2):src)*c->block;
+    return c->recv_shared+(size_t)(dbl?(concurrent_peers(c->nodes) ? step-1 : (step-1)%2):src)*c->block;
 }
 static int post(ohio_context *c,int step,int src,int dst,int *count) {
     if(c->local_rank!=0) return MPI_SUCCESS;
@@ -202,51 +216,51 @@ int ohio_exchange(ohio_context *c,const void *s,void *r) {
     }
     if(c->selected==OHIO_V3) {
         /* Each rank owns one row of every destination-node block. */
-        if(c->contiguous_nodes) {
+        PHASE(0, if(c->contiguous_nodes) {
             size_t row=(size_t)c->ppn*c->bytes;
             for(int d=0;d<c->nodes;++d)
                 memcpy(c->send_shared+(size_t)d*c->block+(size_t)c->local_rank*row,
                        (const unsigned char *)s+(size_t)c->ranks[d*c->ppn]*c->bytes,row);
         } else {
             ohio_pack(c->send_shared,s,0,c->nodes,c->ppn,c->bytes,c->local_rank,c->ranks);
-        }
-        MPI_OK(shared_fence(c));
+        });
+        PHASE(1, MPI_OK(shared_fence(c)));
         /* The local block is ready in the send window. Read it directly while
          * the first remote exchange is in flight, then alternate receive slots. */
         int previous=c->node;
         unsigned char *ready=c->send_shared+(size_t)c->node*c->block;
-        if(c->nodes==3 || c->nodes==4) {
+        if(concurrent_peers(c->nodes)) {
             /* Each remote partner owns a slot until the next pack fence. */
             int count=0;
             int sources[3];
             for(int step=1;step<c->nodes;++step) {
                 int dst;
                 ohio_peer(c->nodes,c->node,step,&sources[step-1],&dst);
-                MPI_OK(post(c,step,sources[step-1],dst,&count));
+                PHASE(2, MPI_OK(post(c,step,sources[step-1],dst,&count)));
             }
-            ohio_unpack(r,ready,c->ppn,c->bytes,c->local_rank,c->ranks+c->node*c->ppn);
-            if(c->local_rank==0) MPI_OK(MPI_Waitall(count,c->requests,MPI_STATUSES_IGNORE));
-            MPI_OK(shared_fence(c));
+            PHASE(4, ohio_unpack(r,ready,c->ppn,c->bytes,c->local_rank,c->ranks+c->node*c->ppn));
+            if(c->local_rank==0) PHASE(3, MPI_OK(MPI_Waitall(count,c->requests,MPI_STATUSES_IGNORE)));
+            PHASE(1, MPI_OK(shared_fence(c)));
             for(int step=1;step<c->nodes;++step) {
                 int src=sources[step-1];
-                ohio_unpack(r,receive_block(c,step,src),c->ppn,c->bytes,c->local_rank,c->ranks+src*c->ppn);
+                PHASE(4, ohio_unpack(r,receive_block(c,step,src),c->ppn,c->bytes,c->local_rank,c->ranks+src*c->ppn));
             }
             return MPI_SUCCESS;
         }
         for(int step=1;step<c->nodes;++step) {
             int src,dst,count=0;
             ohio_peer(c->nodes,c->node,step,&src,&dst);
-            MPI_OK(post(c,step,src,dst,&count));
-            ohio_unpack(r,ready,c->ppn,c->bytes,c->local_rank,c->ranks+previous*c->ppn);
-            if(c->local_rank==0) MPI_OK(MPI_Waitall(count,c->requests,MPI_STATUSES_IGNORE));
-            MPI_OK(shared_fence(c));
+            PHASE(2, MPI_OK(post(c,step,src,dst,&count)));
+            PHASE(4, ohio_unpack(r,ready,c->ppn,c->bytes,c->local_rank,c->ranks+previous*c->ppn));
+            if(c->local_rank==0) PHASE(3, MPI_OK(MPI_Waitall(count,c->requests,MPI_STATUSES_IGNORE)));
+            PHASE(1, MPI_OK(shared_fence(c)));
             ready=receive_block(c,step,src);
             previous=src;
         }
-        ohio_unpack(r,ready,c->ppn,c->bytes,c->local_rank,c->ranks+previous*c->ppn);
+        PHASE(4, ohio_unpack(r,ready,c->ppn,c->bytes,c->local_rank,c->ranks+previous*c->ppn));
         /* Only a one-node call drains from the send window. Remote receive
          * slots remain untouched until all peers reach the next pack fence. */
-        if(c->nodes==1) MPI_OK(shared_fence(c));
+        if(c->nodes==1) PHASE(1, MPI_OK(shared_fence(c)));
         return MPI_SUCCESS;
     }
     ohio_pack(c->send_shared,s,c->algorithm==OHIO_V1,c->nodes,c->ppn,c->bytes,c->local_rank,c->ranks);
