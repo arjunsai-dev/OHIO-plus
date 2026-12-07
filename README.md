@@ -10,7 +10,7 @@ paper, not the authors' source or a patch to their MPI library.
 - A coalesced hierarchical control with overlap disabled (`serial`).
 - V1: rank-major shared send buffer, multiple sends per remote node, pipelined copy/network work.
 - V2: destination-node-major send buffer, one aggregated send per remote node, full receive buffer.
-- V3: V2 send layout and up to two alternating remote receive blocks. Local peers read the packed send window directly.
+- V3: V2 send layout and concurrent exchanges with all remote leaders on three or four nodes, using one receive block per partner. Larger configurations alternate two receive blocks. Local peers read the packed send window directly.
 - Adaptive extension: explicitly calibrate native MPI versus V3, then freeze selection.
 - Independent byte oracle, native MPI oracle, guards, repeated messages, reordered ranks,
   subcommunicators, non-power-of-two schedules and collective argument rejection tests.
@@ -69,12 +69,12 @@ From the active `ohio-run` directory on the PBS login host, submit the density s
 bash scripts/submit_ppn_sweep.sh
 ```
 
-The four independent jobs use compute00 and compute05 at 10, 20, 30 and 40 ranks per node.
-Each job requests exclusive placement so concurrent sweep points cannot share the hosts. Both hosts advertise 40 PBS CPUs. The job records physical topology in `topology.txt`,
+The two independent jobs use compute01 through compute04 at 10 and 20 ranks per node.
+Each job requests exclusive placement so concurrent sweep points cannot share the hosts. All four hosts advertise 20 PBS CPUs. The job records physical topology in `topology.txt`,
 captures each MPI rank's allowed CPUs after initialization in `bindings.txt`, and checks
 that their masks are disjoint on each host. Above the measured physical core count,
 it uses hardware-thread pinning. Inspect these files when interpreting SMT results.
-For just the 40-PPN run, submit `qsub scripts/rdma_routed.pbs`.
+For just the 20-PPN run, submit `qsub scripts/rdma_routed.pbs`.
 
 Each job runs a V3 local-only shared-window test on every node and compares all algorithms
 against a byte oracle and MPI_Alltoall before timing. Results go into a fresh

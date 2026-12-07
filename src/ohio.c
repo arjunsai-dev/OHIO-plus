@@ -105,7 +105,7 @@ int ohio_create(MPI_Comm comm,size_t bytes,ohio_algorithm a,
         !ohio_mul((size_t)c->nodes,c->block,&c->send_size);
     if(agree(c->world,bad)) { ohio_destroy(c); return MPI_ERR_COUNT; }
     int double_buffer=a==OHIO_V3 || a==OHIO_ADAPTIVE;
-    int remote_slots=c->nodes>2 ? 2 : c->nodes-1;
+    int remote_slots=c->nodes>4 ? 2 : c->nodes-1;
     if(!ohio_mul((size_t)(double_buffer?remote_slots:c->nodes),c->block,&c->recv_size) ||
        c->send_size>SIZE_MAX-c->recv_size) { ohio_destroy(c); return MPI_ERR_COUNT; }
     total=c->send_size+c->recv_size;
@@ -132,15 +132,14 @@ int ohio_create(MPI_Comm comm,size_t bytes,ohio_algorithm a,
         c->bruck_temp=required(c,rankbytes); c->bruck_send=required(c,rankbytes);
         c->bruck_recv=required(c,rankbytes);
     }
-    c->requests=required(c,(size_t)2*(size_t)c->ppn*sizeof(MPI_Request));
+    c->requests=required(c,(size_t)2*(size_t)(c->ppn<3?3:c->ppn)*sizeof(MPI_Request));
     *out=c; return MPI_SUCCESS;
 }
 static unsigned char *receive_block(ohio_context *c,int step,int src) {
     int dbl=c->algorithm==OHIO_V3 || c->algorithm==OHIO_ADAPTIVE;
-    return c->recv_shared+(size_t)(dbl?(step-1)%2:src)*c->block;
+    return c->recv_shared+(size_t)(dbl?(c->nodes<=4 ? step-1 : (step-1)%2):src)*c->block;
 }
 static int post(ohio_context *c,int step,int src,int dst,int *count) {
-    *count=0;
     if(c->local_rank!=0) return MPI_SUCCESS;
     unsigned char *r=receive_block(c,step,src);
     int v1=c->algorithm==OHIO_V1;
@@ -216,8 +215,26 @@ int ohio_exchange(ohio_context *c,const void *s,void *r) {
          * the first remote exchange is in flight, then alternate receive slots. */
         int previous=c->node;
         unsigned char *ready=c->send_shared+(size_t)c->node*c->block;
+        if(c->nodes==3 || c->nodes==4) {
+            /* Each remote partner owns a slot until the next pack fence. */
+            int count=0;
+            int sources[3];
+            for(int step=1;step<c->nodes;++step) {
+                int dst;
+                ohio_peer(c->nodes,c->node,step,&sources[step-1],&dst);
+                MPI_OK(post(c,step,sources[step-1],dst,&count));
+            }
+            ohio_unpack(r,ready,c->ppn,c->bytes,c->local_rank,c->ranks+c->node*c->ppn);
+            if(c->local_rank==0) MPI_OK(MPI_Waitall(count,c->requests,MPI_STATUSES_IGNORE));
+            MPI_OK(shared_fence(c));
+            for(int step=1;step<c->nodes;++step) {
+                int src=sources[step-1];
+                ohio_unpack(r,receive_block(c,step,src),c->ppn,c->bytes,c->local_rank,c->ranks+src*c->ppn);
+            }
+            return MPI_SUCCESS;
+        }
         for(int step=1;step<c->nodes;++step) {
-            int src,dst,count;
+            int src,dst,count=0;
             ohio_peer(c->nodes,c->node,step,&src,&dst);
             MPI_OK(post(c,step,src,dst,&count));
             ohio_unpack(r,ready,c->ppn,c->bytes,c->local_rank,c->ranks+previous*c->ppn);
@@ -236,7 +253,7 @@ int ohio_exchange(ohio_context *c,const void *s,void *r) {
     MPI_OK(shared_fence(c));
     int prev=-1;
     for(int i=0;i<c->nodes;++i) {
-        int src,dst,count; ohio_peer(c->nodes,c->node,i,&src,&dst);
+        int src,dst,count=0; ohio_peer(c->nodes,c->node,i,&src,&dst);
         MPI_OK(post(c,i,src,dst,&count));
         if(c->selected!=OHIO_SERIAL && i>0)
             ohio_unpack(r,receive_block(c,i-1,prev),c->ppn,c->bytes,c->local_rank,c->ranks+prev*c->ppn);

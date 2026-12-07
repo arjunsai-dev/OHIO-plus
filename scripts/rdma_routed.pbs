@@ -1,7 +1,7 @@
 #!/bin/bash
 #PBS -S /bin/bash
 #PBS -N ohio-rdma
-#PBS -l select=1:ncpus=40:mpiprocs=40:host=compute00+1:ncpus=40:mpiprocs=40:host=compute05
+#PBS -l select=1:ncpus=20:mpiprocs=20:host=compute01+1:ncpus=20:mpiprocs=20:host=compute02+1:ncpus=20:mpiprocs=20:host=compute03+1:ncpus=20:mpiprocs=20:host=compute04
 #PBS -l place=scatter:excl
 #PBS -l walltime=01:00:00
 set -eu
@@ -25,7 +25,7 @@ echo "All-to-all comparison | $ranks ranks, $nodes nodes, $ppn ranks per node"
 echo "mpi = automatic (internal choice unavailable). mpi-* = forced Intel MPI algorithms."
 echo "mpi-nonblocking = Isend/Irecv + Waitall. Adaptive compares automatic MPI with V3."
 echo "Microseconds per call on the slowest rank (lower is faster)"
-echo "Each column is bytes per peer. Median of three 100-call batches. Each batch has 100 path-specific warmups. Native startup warmups: 100."
+echo "Each row is one size in bytes per peer. Median of three 100-call batches. Each batch has 100 path-specific warmups. Native startup warmups: 100."
 awk -F, -v algorithms="$algorithms" -v sizes="$sizes" '
   { k=$1 SUBSEP $8; count[k]++; sample[k,count[k]]=$14+0; if ($1=="adaptive") choice[$8]=$3 }
   END {
@@ -37,32 +37,36 @@ awk -F, -v algorithms="$algorithms" -v sizes="$sizes" '
     n=split(sizes, b, " ")
     rows=split(algorithms, a, " ")
     printf "Validated measurements: %d/%d (N/A = missing)\n", complete, n*rows
-    printf "%-16s", "Algorithm"
-    for (j=1;j<=n;j++) printf "%10s", b[j] " B"
-    print ""
-    for (i=1;i<=rows;i++) {
-      printf "%-16s", a[i]
-      for (j=1;j<=n;j++) printf "%10s", ((a[i],b[j]) in latency ? sprintf("%.3f",latency[a[i],b[j]]) : "N/A")
-      print ""
-    }
-    printf "%-16s", "Adaptive chose"
-    for (j=1;j<=n;j++) printf "%10s", (b[j] in choice ? choice[b[j]] : "N/A")
-    print ""
-    print "\nV3 comparison (speedup > 1 means V3 wins)"
-    printf "%8s %12s %12s %12s %12s %14s %18s\n","Bytes","MPI us","V3 us","MPI/V3","Bruck/V3","Intel Bruck/V3","Fastest measured"
-    for (j=1;j<=n;j++) {
-      size=b[j]; best=""
-      for (i=1;i<=rows;i++) {
-        alg=a[i]
-        if ((alg,size) in latency && (best=="" || latency[alg,size]+0 < latency[best,size]+0)) best=alg
+    printf "%6s", "Bytes"
+    for(i=1;i<=rows;i++) printf " %*s", (length(a[i])>10?length(a[i]):10), a[i]
+    print " | Winner"
+    for(j=1;j<=n;j++) {
+      size=b[j]; best=""; printf "%6s", size
+      for(i=1;i<=rows;i++) {
+        alg=a[i]; present=((alg,size) in latency)
+        printf " %*s", (length(alg)>10?length(alg):10), (present?sprintf("%.3f",latency[alg,size]):"N/A")
+        if(present && (best=="" || latency[alg,size]<latency[best,size])) best=alg
       }
+      winner[size]=best
+      printf " | %s\n", (best?best:"N/A")
+    }
+    print "\nV3 comparison   |   latency in us   |   speedup = baseline / V3 (above 1 favors V3)"
+    printf "%6s | %10s %10s | %9s %9s %12s | %s\n","Bytes","MPI us","V3 us","MPI/V3","Bruck/V3","IntelBruck/V3","Fastest measured"
+    for(j=1;j<=n;j++) {
+      size=b[j]; best=winner[size]
       mpi=latency["mpi",size]; v3=latency["v3",size]
       bruck=latency["bruck",size]; intel_bruck=latency["mpi-bruck",size]
-      printf "%8s %12s %12s %12s %12s %14s %18s\n",size,(mpi ? sprintf("%.3f",mpi) : "N/A"),(v3 ? sprintf("%.3f",v3) : "N/A"),(mpi && v3 ? sprintf("%.2fx",mpi/v3) : "N/A"),(bruck && v3 ? sprintf("%.2fx",bruck/v3) : "N/A"),(intel_bruck && v3 ? sprintf("%.2fx",intel_bruck/v3) : "N/A"),(best ? best : "N/A")
+      printf "%6s | %10s %10s | %9s %9s %13s | %s\n",size,(mpi ? sprintf("%.3f",mpi) : "N/A"),(v3 ? sprintf("%.3f",v3) : "N/A"),(mpi && v3 ? sprintf("%.2fx",mpi/v3) : "N/A"),(bruck && v3 ? sprintf("%.2fx",bruck/v3) : "N/A"),(intel_bruck && v3 ? sprintf("%.2fx",intel_bruck/v3) : "N/A"),(best ? best : "N/A")
     }
   }
 ' "$results/timings.csv"
-if [[ -s "$results/selection.txt" ]]; then cat "$results/selection.txt"; fi
+if [[ -s "$results/selection.txt" ]]; then
+  echo
+  echo "Adaptive calibration (positive median gain favors V3)"
+  awk 'BEGIN {printf "%6s | %16s %10s | %-8s %15s\n","Bytes","MPI minus V3 us","V3 wins","Selected","Calibration us"}
+       /^# paired_selection / {for(i=3;i<=NF;i++){split($i,f,"="); v[f[1]]=f[2]}
+       printf "%6s | %16s %10s | %-8s %15s\n",v["bytes"],v["median_mpi_minus_v3_us"],v["v3_wins"],v["selected"],v["calibration_us"]}' "$results/selection.txt"
+fi
 }
 work=
 finish() {
@@ -84,18 +88,18 @@ sort -u "$PBS_NODEFILE" > hosts
 nodes=$(wc -l < hosts)
 ppn=$(awk -v h="$(head -1 hosts)" '$0==h {n++} END {print n}' "$PBS_NODEFILE")
 ranks=$((nodes * ppn))
-awk -F. '$1 !~ /^compute0[05]$/ || seen[$1]++ {bad=1} END {exit (bad || NR != 2)}' hosts || {
-    echo "Expected compute00 and compute05" >&2
+awk -F. '$1 !~ /^compute0[1-4]$/ || seen[$1]++ {bad=1} END {exit (bad || NR != 4)}' hosts || {
+    echo "Expected compute01 through compute04" >&2
     exit 1
 }
-case "$ppn" in 10|20|30|40) ;; *) echo "Unexpected allocation: $ppn PPN" >&2; exit 1;; esac
+case "$ppn" in 10|20) ;; *) echo "Unexpected allocation: $ppn PPN" >&2; exit 1;; esac
 awk -v q="$ppn" '{n[$1]++} END {for(h in n) if(n[h]!=q) exit 1}' "$PBS_NODEFILE"
 export I_MPI_FABRICS=shm:ofa I_MPI_FALLBACK=0 I_MPI_DEBUG=5 I_MPI_PIN=1
 mpiexec -f hosts -ppn 1 -n "$nodes" bash -ec 'echo "Host $(hostname)"; lscpu; lscpu -p=SOCKET,CORE,CPU' > "$results/topology.txt"
-# A PBS slot may be an SMT thread. Bind one rank per core where both hosts
+# A PBS slot may be an SMT thread. Bind one rank per core where all hosts
 # have enough cores, otherwise use individual hardware threads.
 min_cores=$(mpiexec -f hosts -ppn 1 -n "$nodes" bash -ec 'lscpu -p=SOCKET,CORE | sed "/^#/d" | sort -u | wc -l' |
-    awk '/^[[:space:]]*[0-9]+[[:space:]]*$/ {if(!n++ || $1<m)m=$1} END {if(n!=2 || m<1)exit 1; print m}')
+    awk '/^[[:space:]]*[0-9]+[[:space:]]*$/ {if(!n++ || $1<m)m=$1} END {if(n!=4 || m<1)exit 1; print m}')
 export I_MPI_PIN_DOMAIN=core
 if (( ppn > min_cores )); then export I_MPI_PIN_DOMAIN=1 I_MPI_PIN_CELL=unit; fi
 echo "Pin domain: $I_MPI_PIN_DOMAIN, minimum physical cores per host: $min_cores"

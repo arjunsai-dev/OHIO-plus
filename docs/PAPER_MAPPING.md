@@ -32,8 +32,9 @@ N = nodes, Q = processes per node (PPN), M = bytes per destination rank.
 ## Memory accounting and a paper ambiguity
 
 V1/V2 shared send = N*Q²*M; shared receive = N*Q²*M.
-V3 shared send = N*Q²*M; shared receive = min(2,N-1)*Q²*M.
-Thus V3 total shared payload allocation = (N+min(2,N-1))*Q²*M bytes.
+R is N−1 for up to four nodes and two otherwise. On three and four nodes the optimized variant posts all remote partners concurrently.
+V3 shared send = N*Q²*M; shared receive = R*Q²*M.
+Thus V3 total shared payload allocation = (N+R)*Q²*M bytes.
 
 Table III prints `(M+2)*N*PPN²` for V3. That expression is inconsistent with
 Section III-C's two-block receive buffer and the definition of M as message bytes.
