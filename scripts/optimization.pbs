@@ -1,0 +1,80 @@
+#!/bin/bash
+#PBS -S /bin/bash
+#PBS -l place=scatter:excl
+#PBS -l walltime=04:00:00
+#PBS -r n
+# suite parameters
+set -eo pipefail
+umask 022
+result="$suite-$variant"
+echo "Starting $variant on $(hostname) as $(id -un) | suite $suite | results $result"
+if [[ ! -r "$suite/order" ]] || ! mkdir "$result" || ! cd "$suite/$variant"; then
+    echo "FAILED variant=$variant stage=result-directory status=1 | suite=$suite result=$result"
+    ls -ld "$suite" "$suite/$variant" "$result" 2>&1 || true
+    exit 1
+fi
+rep=- size=- log=build.log
+finish() {
+    status=$?
+    set +e
+    if ((status)); then
+        echo "FAILED variant=$variant bytes=$size repetition=$rep log=$PWD/$log status=$status" | tee failure.txt
+    fi
+    if command -v python3 >/dev/null; then
+        python3 "$suite/optimization_report.py" "$suite" "$variant" | tee summary.txt
+    else
+        # Compute nodes may lack Python. Print validated samples directly.
+        (
+            shopt -s nullglob
+            markers=(*.log.ok)
+            printf 'Completed launches: %d/105 | latency and setup in us | phase columns in us/call\n' "${#markers[@]}"
+            if (( ${#markers[@]} )); then
+                awk -F, 'BEGIN {printf "%-23s %10s %10s %10s %10s\n","sample","max_us","setup_us","send_B","recv_B"}
+                    NF==19 && $3==60 {printf "%-23s %10.3f %10.3f %10d %10d\n",FILENAME,$13,$14,$16,$17}' "${markers[@]%.ok}"
+                for marker in phase-*.log.ok; do
+                    awk '/^# max_rank_mean_empty_interval_us=/ {print FILENAME, $2}
+                        /^# phase_us / {split($4,r,"="); role=(r[2]%10==0?"leader":"peer");
+                            for(i=1;i<=5;i++) if($(NF-5+i)+0>m[role,i]+0)m[role,i]=$(NF-5+i)}
+                        END {print "role       pack       sync       post       wait     unpack";
+                            for(k=0;k<2;k++){role=(k?"peer":"leader");printf "%-6s",role;
+                                for(i=1;i<=5;i++) printf " %10.3f",m[role,i];print ""}}' "${marker%.ok}"
+                done
+            fi
+            printf 'Combined report on login host: python3 %q %q\n' "$suite/optimization_report.py" "$suite"
+        ) | tee summary.txt
+    fi
+    report_status=$?
+    if ((report_status && !status)); then status=$report_status; fi
+    echo "Exit status $status | Results $PWD"
+    exit "$status"
+}
+trap finish EXIT
+awk -F. '$1 !~ /^compute0[1-6]$/ {bad=1} {count[$1]++} END {for(h in count){k++; if(count[h]!=10)bad=1} exit(bad || k!=6)}' "$PBS_NODEFILE"
+sort -u "$PBS_NODEFILE" > hosts
+if ! type module >/dev/null 2>&1; then source /etc/profile.d/modules.sh; fi
+module load intel-2018
+export I_MPI_FABRICS=shm:ofa I_MPI_FALLBACK=0 I_MPI_PIN=1 I_MPI_PIN_DOMAIN=core
+unset I_MPI_ADJUST_ALLTOALL
+echo "Variant $variant | seed $(cat "$suite/seed") | ranks 60 | ppn 10 | core pinning | shm:ofa | fallback 0 | receive budget 65536 B"
+cat hosts
+for mode in latency phase; do
+    flags='-O3 -std=c99'
+    [[ $mode == phase ]] && flags+=' -DOHIO_PHASE_PROFILE'
+    build="$PWD/$mode"
+    make -C "$suite/source" MPICC=mpicc CC=mpicc BUILD="$build" CFLAGS="$flags" "$build/ohio_bench" >>build.log 2>&1
+done
+make -C "$suite/source" MPICC=mpicc CC=mpicc BUILD="$PWD/latency" CFLAGS='-O3 -std=c99' "$PWD/latency/test_mpi" >>build.log 2>&1
+log=validation.log
+mpiexec -f hosts -ppn 10 -n 60 ./latency/test_mpi 0 1 "$variant" > "$log" 2>&1
+while read -r rep size; do
+    modes=(reference latency phase)
+    if ((rep%2)); then modes=(latency reference phase); fi
+    for mode in "${modes[@]}"; do
+        alg=$variant build=$mode warm=100 calls=500
+        if [[ $mode == reference ]]; then alg=mpi build=latency warm=20 calls=100; fi
+        log="$mode-$size-$rep.log"
+        mpiexec -f hosts -ppn 10 -n 60 "./$build/ohio_bench" --algorithm "$alg" --bytes "$size" --warmup "$warm" --iterations "$calls" --repeats 1 > "$log" 2>&1 < /dev/null
+        awk -F, -v a="$alg" -v b="$size" '$1==a && $3==60 && $4==6 && $5==10 && $6==0 && $7==b {n++} END {exit(n!=1)}' "$log"
+        touch "$log.ok"
+    done
+done < "$suite/order"

@@ -22,6 +22,7 @@ struct model_window {
 struct model_request {
     MPI_Comm comm; int src,dst,tag,send,done; size_t bytes; void *data;
     struct model_request *next;
+    int persistent,active;
 };
 MPI_Comm model_world;
 static _Thread_local int rank;
@@ -113,11 +114,19 @@ int MPI_Win_unlock_all(MPI_Win w){int l=local(w->comm);assert(w->locked[l]);w->l
 int MPI_Win_sync(MPI_Win w){assert(w->locked[local(w->comm)]);atomic_thread_fence(memory_order_seq_cst);return 0;}
 static void free_window_memory(MPI_Comm c){MPI_Win w=c->inputs[0];free(w->memory);w->memory=NULL;}
 int MPI_Win_free(MPI_Win*w){collective((*w)->comm,*w,NULL,free_window_memory);*w=NULL;return 0;}
-static int post(void *data,int count,int type,int peer,int tag,MPI_Comm c,int sending,MPI_Request *out){
+static int init_request(void *data,int count,int type,int peer,int tag,MPI_Comm c,int sending,MPI_Request *out){
     MPI_Request q=alloc(sizeof *q);q->comm=c;q->src=sending?local(c):peer;q->dst=sending?peer:local(c);q->tag=tag;q->send=sending;q->data=data;q->bytes=(size_t)count*width(type);
+    *out=q;
+    return 0;
+}
+int MPI_Start(MPI_Request *out){
+    MPI_Request q=*out;
+    assert(!q->active);
+    q->active=1; q->done=0;
+    MPI_Comm c=q->comm; int sending=q->send;
     pthread_mutex_lock(&transport_lock);MPI_Request *link=&pending;
     while(*link){MPI_Request p=*link;
-        if(p->comm==c&&p->src==q->src&&p->dst==q->dst&&p->tag==tag&&p->send!=q->send){
+        if(p->comm==c&&p->src==q->src&&p->dst==q->dst&&p->tag==q->tag&&p->send!=q->send){
             assert(p->bytes==q->bytes);memcpy(sending?p->data:q->data,sending?q->data:p->data,q->bytes);
             p->done=q->done=1;*link=p->next;pthread_cond_broadcast(&transport_ready);break;
         }
@@ -126,9 +135,20 @@ static int post(void *data,int count,int type,int peer,int tag,MPI_Comm c,int se
     if(!q->done){*link=q;q->next=NULL;} /* FIFO preserves MPI same-source/tag ordering */
     *out=q;pthread_mutex_unlock(&transport_lock);return 0;
 }
+static int post(void *data,int count,int type,int peer,int tag,MPI_Comm c,int sending,MPI_Request *out){
+    init_request(data,count,type,peer,tag,c,sending,out);
+    return MPI_Start(out);
+}
+int MPI_Send_init(const void*s,int n,int t,int d,int tag,MPI_Comm c,MPI_Request*r){
+    init_request((void*)s,n,t,d,tag,c,1,r); (*r)->persistent=1; return 0;
+}
+int MPI_Recv_init(void*s,int n,int t,int d,int tag,MPI_Comm c,MPI_Request*r){
+    init_request(s,n,t,d,tag,c,0,r); (*r)->persistent=1; return 0;
+}
+int MPI_Request_free(MPI_Request*r){assert(!(*r)->active);free(*r);*r=NULL;return 0;}
 int MPI_Isend(const void*s,int n,int t,int d,int tag,MPI_Comm c,MPI_Request*r){return post((void*)s,n,t,d,tag,c,1,r);}
 int MPI_Irecv(void*r,int n,int t,int s,int tag,MPI_Comm c,MPI_Request*q){return post(r,n,t,s,tag,c,0,q);}
-int MPI_Waitall(int n,MPI_Request*r,MPI_Status*s){(void)s;pthread_mutex_lock(&transport_lock);for(int i=0;i<n;++i)while(!r[i]->done)pthread_cond_wait(&transport_ready,&transport_lock);for(int i=0;i<n;++i){free(r[i]);r[i]=NULL;}pthread_mutex_unlock(&transport_lock);return 0;}
+int MPI_Waitall(int n,MPI_Request*r,MPI_Status*s){(void)s;pthread_mutex_lock(&transport_lock);for(int i=0;i<n;++i)while(!r[i]->done)pthread_cond_wait(&transport_ready,&transport_lock);for(int i=0;i<n;++i){r[i]->active=0;if(!r[i]->persistent){free(r[i]);r[i]=NULL;}}pthread_mutex_unlock(&transport_lock);return 0;}
 int MPI_Sendrecv(const void*s,int n,int t,int d,int tag,void*r,int rn,int rt,int src,int rtag,MPI_Comm c,MPI_Status*st){MPI_Request q[2];MPI_Irecv(r,rn,rt,src,rtag,c,&q[0]);MPI_Isend(s,n,t,d,tag,c,&q[1]);return MPI_Waitall(2,q,st);}
 double MPI_Wtime(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return (double)t.tv_sec+(double)t.tv_nsec*1e-9;}
 double MPI_Wtick(void){return 1e-9;}

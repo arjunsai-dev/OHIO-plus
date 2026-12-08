@@ -7,7 +7,8 @@
  * test_ppn > 0 creates logical nodes INSIDE physical shared-memory domains only;
  * NEVER use it to claim multi-node performance. No concurrent use of a context. */
 typedef enum { OHIO_MPI, OHIO_PAIRWISE, OHIO_BRUCK, OHIO_SERIAL, OHIO_V1,
-               OHIO_V2, OHIO_V3, OHIO_ADAPTIVE, OHIO_V4 } ohio_algorithm;
+               OHIO_V2, OHIO_V3, OHIO_ADAPTIVE, OHIO_V4, OHIO_WIDTH3, OHIO_ALL, OHIO_PERSIST, OHIO_RECV_FIRST,
+               OHIO_DEST, OHIO_CAPPED } ohio_algorithm;
 typedef struct ohio_context ohio_context;
 typedef struct {
     int ranks, nodes, ppn, logical_nodes;

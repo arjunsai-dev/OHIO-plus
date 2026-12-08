@@ -52,6 +52,8 @@ int main(int argc,char **argv) {
 #endif
     int q=argc>1?atoi(argv[1]):0;
     int quick=argc>2?atoi(argv[2]):0;
+    ohio_algorithm only=OHIO_MPI;
+    if(argc>3) CHECK(ohio_parse(argv[3],&only));
     const size_t sizes[]={0,1,2,3,7,8,31,63,64,127,128,255,256,511,512,1024,4097,65536};
     check_shared_domain(rank);
     long cases=0;
@@ -60,7 +62,8 @@ int main(int argc,char **argv) {
         /* Reverse rank ordering; independent subcommunicators exercise isolation. */
         MPI_Comm_split(MPI_COMM_WORLD,order==2 && q==0?rank%2:0,order==0?rank:p-rank,&comm);
         int r,sz; MPI_Comm_rank(comm,&r); MPI_Comm_size(comm,&sz);
-        for(int ai=0;ai<=OHIO_V4;++ai) {
+        for(int ai=0;ai<=OHIO_CAPPED;++ai) {
+            if(argc>3 && ai!=(int)only) continue;
             for(size_t z=0;z<sizeof sizes/sizeof sizes[0];++z) {
                 size_t m=sizes[z]; if(quick && m>1024) continue;
                 size_t len=(size_t)sz*m;
@@ -75,10 +78,15 @@ int main(int argc,char **argv) {
                 if(ai>=OHIO_SERIAL) {
                     CHECK(info.shared_send_bytes==(size_t)info.nodes*block);
                     int slots=info.nodes>4?2:info.nodes-1;
-                    if(ai==OHIO_V4 && slots>2) slots=2;
 #ifdef OHIO_PIPELINE_ONLY
                     if(slots>2) slots=2;
 #endif
+                    if(ai>=OHIO_V4) {
+                        slots=ai==OHIO_WIDTH3 ? 3 : 2;
+                        if(ai==OHIO_ALL || (ai==OHIO_CAPPED && !block)) slots=info.nodes-1;
+                        else if(ai==OHIO_CAPPED) slots=block>65536 ? 1 : (int)(65536/block);
+                        if(slots>=info.nodes) slots=info.nodes-1;
+                    }
                     CHECK(info.shared_recv_bytes==(size_t)(ai>=OHIO_V3?slots:info.nodes)*block);
                 }
                 for(int epoch=0;epoch<4;++epoch) {
