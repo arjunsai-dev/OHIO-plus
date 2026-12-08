@@ -22,11 +22,12 @@ module load intel-2018
 export I_MPI_FABRICS=shm:ofa I_MPI_FALLBACK=0 I_MPI_PIN=1 I_MPI_PIN_DOMAIN=core
 unset I_MPI_ADJUST_ALLTOALL
 launch=(mpiexec -f hosts -ppn 10 -n "$((10*NODES))")
-variants=(mpi v3)
+variants=(mpi mpi-bruck mpi-nonblocking mpi-pairwise mpi-plum serial v1 v2 v3 adaptive bruck pairwise v4)
 if (( NODES == 4 )); then variants+=(pipeline); fi
 for variant in "${variants[@]}"; do
     for mode in latency profile; do
-        [[ $variant == mpi && $mode == profile ]] && continue
+        [[ $mode == profile && ! $variant =~ ^(v3|v4|pipeline)$ ]] && continue
+        [[ $mode == latency && $variant != mpi && $variant != pipeline ]] && continue
         flags='-O3 -std=c99'
         [[ $variant == pipeline ]] && flags+=' -DOHIO_PIPELINE_ONLY'
         [[ $mode == profile ]] && flags+=' -DOHIO_PHASE_PROFILE'
@@ -38,12 +39,22 @@ for rep in 0 1 2 3 4; do
     for bytes in 16 32 64 128 256 512 1024; do
         for i in "${!variants[@]}"; do
             variant=${variants[(i+rep)%${#variants[@]}]}
-            alg=v3
-            [[ $variant == mpi ]] && alg=mpi
+            alg=$variant
+            opts=()
+            case $variant in
+                pipeline) alg=v3 ;;
+                mpi-bruck) preset=1 ;;
+                mpi-nonblocking) preset=2 ;;
+                mpi-pairwise) preset=3 ;;
+                mpi-plum) preset=4 ;;
+            esac
+            if [[ $variant == mpi-* ]]; then alg=mpi; opts=(-genv I_MPI_ADJUST_ALLTOALL "$preset"); fi
             for mode in latency profile; do
-                [[ $variant == mpi && $mode == profile ]] && continue
+                [[ $mode == profile && ! $variant =~ ^(v3|v4|pipeline)$ ]] && continue
                 log="$variant-$mode-$bytes-$rep.log"
-                "${launch[@]}" "./$variant-$mode/ohio_bench" --algorithm "$alg" --bytes "$bytes" --warmup 100 --iterations 500 --repeats 1 > "$log"
+                build="$variant-$mode"
+                [[ $mode == latency && $variant != pipeline ]] && build=mpi-latency
+                "${launch[@]}" "${opts[@]}" "./$build/ohio_bench" --algorithm "$alg" --bytes "$bytes" --warmup 100 --iterations 500 --repeats 1 > "$log"
                 awk -F, -v a="$alg" -v n="$NODES" '$1==a && $4==n && $5==10 && $6==0 {ok++} END {exit(ok!=1)}' "$log"
             done
         done

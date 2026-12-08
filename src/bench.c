@@ -25,7 +25,7 @@ int main(int argc,char **argv) {
     int m=64,iters=1000,warm=100,reps=5,q=0,interleave=0;
     for(int i=1;i<argc;++i) {
         if(!strcmp(argv[i],"--help")) {
-            if(!rank) puts("ohio_bench --algorithm mpi|pairwise|bruck|serial|v1|v2|v3|adaptive --bytes N --iterations N --warmup N --repeats N [--test-ppn N] [--test-interleave 0|1]");
+            if(!rank) puts("ohio_bench --algorithm mpi|pairwise|bruck|serial|v1|v2|v3|v4|adaptive --bytes N --iterations N --warmup N --repeats N [--test-ppn N] [--test-interleave 0|1]");
             MPI_Finalize(); return 0;
         }
         if(i+1==argc) fail("missing option value");

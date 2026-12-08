@@ -60,7 +60,7 @@ int main(int argc,char **argv) {
         /* Reverse rank ordering; independent subcommunicators exercise isolation. */
         MPI_Comm_split(MPI_COMM_WORLD,order==2 && q==0?rank%2:0,order==0?rank:p-rank,&comm);
         int r,sz; MPI_Comm_rank(comm,&r); MPI_Comm_size(comm,&sz);
-        for(int ai=0;ai<=OHIO_ADAPTIVE;++ai) {
+        for(int ai=0;ai<=OHIO_V4;++ai) {
             for(size_t z=0;z<sizeof sizes/sizeof sizes[0];++z) {
                 size_t m=sizes[z]; if(quick && m>1024) continue;
                 size_t len=(size_t)sz*m;
@@ -75,6 +75,7 @@ int main(int argc,char **argv) {
                 if(ai>=OHIO_SERIAL) {
                     CHECK(info.shared_send_bytes==(size_t)info.nodes*block);
                     int slots=info.nodes>4?2:info.nodes-1;
+                    if(ai==OHIO_V4 && slots>2) slots=2;
 #ifdef OHIO_PIPELINE_ONLY
                     if(slots>2) slots=2;
 #endif
