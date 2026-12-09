@@ -13,7 +13,7 @@ static unsigned char pattern(int src,int dst,size_t k,int epoch) {
 /* Exercise the production local-only path on each physical shared domain.
  * Every peer supplies a different value on each call, including back-to-back
  * exchanges with no reference collective between them. */
-static void check_shared_domain(int rank) {
+static int check_shared_domain(int rank) {
     MPI_Comm local;
     CHECK(MPI_Comm_split_type(MPI_COMM_WORLD,MPI_COMM_TYPE_SHARED,rank,MPI_INFO_NULL,&local)==MPI_SUCCESS);
     int me,peers;
@@ -35,6 +35,7 @@ static void check_shared_domain(int rank) {
     free(send); free(recv);
     ohio_destroy(ctx);
     MPI_Comm_free(&local);
+    return me;
 }
 int main(int argc,char **argv) {
     MPI_Init(&argc,&argv); int rank,p; MPI_Comm_rank(MPI_COMM_WORLD,&rank); MPI_Comm_size(MPI_COMM_WORLD,&p);
@@ -55,14 +56,18 @@ int main(int argc,char **argv) {
     ohio_algorithm only=OHIO_MPI;
     if(argc>3) CHECK(ohio_parse(argv[3],&only));
     const size_t sizes[]={0,1,2,3,7,8,31,63,64,127,128,255,256,511,512,1024,4097,65536};
-    check_shared_domain(rank);
+    int local_rank=check_shared_domain(rank);
     long cases=0;
     for(int order=0;order<3;++order) {
         MPI_Comm comm;
         /* Reverse rank ordering; independent subcommunicators exercise isolation. */
-        MPI_Comm_split(MPI_COMM_WORLD,order==2 && q==0?rank%2:0,order==0?rank:p-rank,&comm);
+        MPI_Comm_split(MPI_COMM_WORLD,order==2 && q==0?local_rank%2:0,order==0?rank:p-rank,&comm);
         int r,sz; MPI_Comm_rank(comm,&r); MPI_Comm_size(comm,&sz);
-        for(int ai=0;ai<=OHIO_CAPPED;++ai) {
+        for(int ai=0;ai<=OHIO_MATRIX;++ai) {
+            if(ai==OHIO_V4_NATIVE) continue; /* selector has a separate threshold test */
+#ifdef OHIO_TEST_MODEL
+            if(ai==OHIO_GATHER) continue; /* model has no derived datatype engine */
+#endif
             if(argc>3 && ai!=(int)only) continue;
             for(size_t z=0;z<sizeof sizes/sizeof sizes[0];++z) {
                 size_t m=sizes[z]; if(quick && m>1024) continue;
@@ -81,13 +86,16 @@ int main(int argc,char **argv) {
 #ifdef OHIO_PIPELINE_ONLY
                     if(slots>2) slots=2;
 #endif
-                    if(ai>=OHIO_V4) {
+                    if(ai>=OHIO_V4 && ai<=OHIO_CAPPED) {
                         slots=ai==OHIO_WIDTH3 ? 3 : 2;
+#ifndef OHIO_V4_CONTROL
+                        if(ai==OHIO_V4) slots=m<=128 ? info.nodes-1 : (m<=512 ? 3 : 2);
+#endif
                         if(ai==OHIO_ALL || (ai==OHIO_CAPPED && !block)) slots=info.nodes-1;
                         else if(ai==OHIO_CAPPED) slots=block>65536 ? 1 : (int)(65536/block);
                         if(slots>=info.nodes) slots=info.nodes-1;
                     }
-                    CHECK(info.shared_recv_bytes==(size_t)(ai>=OHIO_V3?slots:info.nodes)*block);
+                    CHECK(info.shared_recv_bytes==(size_t)(ai>=OHIO_V3 && ai<=OHIO_CAPPED?slots:info.nodes)*block);
                 }
                 for(int epoch=0;epoch<4;++epoch) {
                     for(int d=0;d<sz;++d) for(size_t k=0;k<m;++k) s[(size_t)d*m+k]=pattern(r,d,k,epoch);

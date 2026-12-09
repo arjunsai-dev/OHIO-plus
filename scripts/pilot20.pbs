@@ -1,0 +1,53 @@
+#!/bin/bash
+#PBS -S /bin/bash
+#PBS -l place=scatter:excl
+#PBS -l walltime=00:40:00
+#PBS -r n
+# configuration
+set -eo pipefail
+umask 022
+dest="$suite-n$nodes-p$ppn"
+mkdir "$dest"
+cd "$dest"
+awk -F. '{c[$1]++}END{for(i=0;i<7;i++)if(c["compute0"i]!=20)exit 1;exit(NR!=140)}' "$PBS_NODEFILE"
+sort -u "$PBS_NODEFILE" > hosts
+if ! type module >/dev/null 2>&1; then source /etc/profile.d/modules.sh; fi
+module load intel-2018
+export I_MPI_FABRICS=shm:ofa I_MPI_FALLBACK=0 I_MPI_PIN=1 I_MPI_PIN_DOMAIN=core
+unset I_MPI_ADJUST_ALLTOALL
+make -C "$suite/source" BUILD="$dest/build" CC=mpicc MPICC=mpicc CFLAGS='-O3 -std=c99 -DOHIO_PIPELINE_ONLY -DOHIO_BINDING_PROBE' "$dest/build/ohio_bench" >build.log 2>&1
+echo 'algorithm,bytes,slowest_us,mean_rank_us,setup_us' > samples.csv
+failed=0
+for bytes in 16 512 2048; do
+    for alg in v1 v4 mpi; do
+        mkdir "$alg-$bytes"
+        cd "$dest/$alg-$bytes"
+        rc=0
+        timeout -k 5s 120s mpiexec -f "$dest/hosts" -ppn 20 -n 140 "$dest/build/ohio_bench" --algorithm "$alg" --bytes "$bytes" --warmup 5 --iterations 20 --repeats 1 > launch.log 2>&1 || rc=$?
+        if ((rc!=0 && rc!=124)) || ! awk -F, -v a="$alg" -v b="$bytes" 'NF==19 && $1==a && $2==a && $3==140 && $4==7 && $5==20 && $6==0 && $7==b && $8==0 && $9==20 && $10==5 && $13+0>0 {row=$1","$7","$13","$12","$14;k++}END{if(k!=1)exit 1;print row}' launch.log > row; then
+            echo "FAILED $alg $bytes launcher=$rc log=$PWD/launch.log" | tee -a "$dest/status.txt"
+            failed=1
+        else
+            cat row >> "$dest/samples.csv"
+            if ((rc)); then echo "Timeout after verified row $alg $bytes" | tee -a "$dest/status.txt"; failed=1; fi
+        fi
+        if ! awk '
+        {h=$1;sub(/\..*/,"",h);r=$2;cpu=h":"$3;core=h":"$4":"$5
+         if(h!~/^compute0[0-6]$/ || r<0 || r>=140 || ((r in host) && host[r]!=h))bad=1
+         if(!(r in host)){host[r]=h;n[h]++}
+         if(!seen[cpu]++)cpus[h]++;else shared[h]=1
+         if(!(core in owner))owner[core]=r;else if(owner[core]!=r)smt[h]=1
+         if($3==$6)observed[r]=1
+        } END{for(i=0;i<140;i++)if(!observed[i])bad=1
+         for(i=0;i<7;i++){h="compute0"i;if(n[h]!=20)bad=1
+         label=(cpus[h]<n[h]?"oversubscribed":shared[h]?"overlapping masks":smt[h]?"distinct logical CPUs on shared cores":"separate physical cores")
+         print h,n[h]+0,"ranks,",cpus[h]+0,"allowed logical CPUs:",label}exit bad}' binding-*.tsv > binding-summary.txt; then
+            echo "INCOMPLETE binding $alg $bytes" | tee -a "$dest/status.txt"; failed=1
+        fi
+        cd "$dest"
+    done
+done
+{ cat samples.csv; for f in */binding-summary.txt; do echo "$f"; cat "$f"; done
+  [[ ! -f status.txt ]] || cat status.txt
+  echo "Exit $failed | $dest"; } | tee summary.txt
+exit "$failed"

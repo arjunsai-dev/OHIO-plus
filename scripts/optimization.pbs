@@ -58,12 +58,12 @@ unset I_MPI_ADJUST_ALLTOALL
 echo "Variant $variant | seed $(cat "$suite/seed") | ranks 60 | ppn 10 | core pinning | shm:ofa | fallback 0 | receive budget 65536 B"
 cat hosts
 for mode in latency phase; do
-    flags='-O3 -std=c99'
+    flags='-O3 -std=c99 -DOHIO_V4_CONTROL'
     [[ $mode == phase ]] && flags+=' -DOHIO_PHASE_PROFILE'
     build="$PWD/$mode"
     make -C "$suite/source" MPICC=mpicc CC=mpicc BUILD="$build" CFLAGS="$flags" "$build/ohio_bench" >>build.log 2>&1
 done
-make -C "$suite/source" MPICC=mpicc CC=mpicc BUILD="$PWD/latency" CFLAGS='-O3 -std=c99' "$PWD/latency/test_mpi" >>build.log 2>&1
+make -C "$suite/source" MPICC=mpicc CC=mpicc BUILD="$PWD/latency" CFLAGS='-O3 -std=c99 -DOHIO_V4_CONTROL' "$PWD/latency/test_mpi" >>build.log 2>&1
 log=validation.log
 mpiexec -f hosts -ppn 10 -n 60 ./latency/test_mpi 0 1 "$variant" > "$log" 2>&1
 while read -r rep size; do

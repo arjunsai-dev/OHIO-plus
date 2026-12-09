@@ -8,7 +8,7 @@
  * NEVER use it to claim multi-node performance. No concurrent use of a context. */
 typedef enum { OHIO_MPI, OHIO_PAIRWISE, OHIO_BRUCK, OHIO_SERIAL, OHIO_V1,
                OHIO_V2, OHIO_V3, OHIO_ADAPTIVE, OHIO_V4, OHIO_WIDTH3, OHIO_ALL, OHIO_PERSIST, OHIO_RECV_FIRST,
-               OHIO_DEST, OHIO_CAPPED } ohio_algorithm;
+               OHIO_DEST, OHIO_CAPPED, OHIO_V4_NATIVE, OHIO_GATHER, OHIO_MATRIX } ohio_algorithm;
 typedef struct ohio_context ohio_context;
 typedef struct {
     int ranks, nodes, ppn, logical_nodes;
@@ -20,6 +20,9 @@ typedef struct {
 } ohio_info;
 int ohio_create(MPI_Comm comm, size_t bytes, ohio_algorithm algorithm,
                 int test_ppn, int test_interleave, ohio_context **out);
+/* V4 width 0 selects the size policy. Budget 0 disables the payload cap. */
+int ohio_create_configured(MPI_Comm comm,size_t bytes,ohio_algorithm algorithm,int test_ppn,
+                           int interleave,int width,int budget,ohio_context **out);
 int ohio_exchange(ohio_context *ctx, const void *send, void *recv);
 /* Explicit collective calibration, then frozen selection; caller owns buffers.
  * Includes warmups. Caller must measure/report calibration overhead separately. */

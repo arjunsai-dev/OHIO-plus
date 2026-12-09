@@ -157,7 +157,7 @@ int ohio_test_main(int,char**);
 struct job{int rank;char *q;};
 static void *worker(void *arg){struct job*j=arg;rank=j->rank;char *argv[]={"test_model",j->q,NULL};int rc=ohio_test_main(2,argv);assert(!rc);return NULL;}
 int main(int argc,char**argv){
-    int n=argc>1?atoi(argv[1]):4;char *q=argc>2?argv[2]:"2";assert(n>0&&n<=32);
+    int n=argc>1?atoi(argv[1]):4;char *q=argc>2?argv[2]:"2";assert(n>0&&n<=320);
     int *ranks=alloc((size_t)n*sizeof(int));for(int i=0;i<n;++i)ranks[i]=i;model_world=new_comm(n,ranks);free(ranks);
     pthread_t *threads=alloc((size_t)n*sizeof(pthread_t));struct job *jobs=alloc((size_t)n*sizeof *jobs);
     for(int i=0;i<n;++i){jobs[i].rank=i;jobs[i].q=q;assert(!pthread_create(&threads[i],NULL,worker,&jobs[i]));}

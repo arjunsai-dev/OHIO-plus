@@ -19,7 +19,7 @@ N = nodes, Q = processes per node (PPN), M = bytes per destination rank.
 | Fill/drain and synchronization | self block at step 0, no read before arrival, final copy and fence | explicit completion and local synchronization |
 | Reusable memory | MPI shared window and context reused across calls | setup excluded and separately reported |
 | Bruck comparator, Fig. 7 | independent classic Bruck implementation | same oracle and harness |
-| Traff and Chochia comparators, Fig. 7 | NOT implemented | these require their own papers/code and validation |
+| Traff and Chochia comparators, Fig. 7 | independent design-level baselines in the report suite: gather-dtype and matrix-block | see REPORT_EXPERIMENT.md for attribution, physical validation, and reproduction limits |
 | MPI library comparisons | benchmark native MPI under the same runtime as OHIO | only runtimes actually tested can be claimed |
 | OMB 7.1 measurements | custom documented harness; not an OMB-derived executable | comparable sizes/repeats; not byte-for-byte OMB methodology |
 | PCIe transactions, Fig. 8 | NOT measured | root-access counters unavailable; never infer cache misses from latency |

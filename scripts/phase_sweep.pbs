@@ -28,7 +28,7 @@ for variant in "${variants[@]}"; do
     for mode in latency profile; do
         [[ $mode == profile && ! $variant =~ ^(v3|v4|pipeline)$ ]] && continue
         [[ $mode == latency && $variant != mpi && $variant != pipeline ]] && continue
-        flags='-O3 -std=c99'
+        flags='-O3 -std=c99 -DOHIO_V4_CONTROL'
         [[ $variant == pipeline ]] && flags+=' -DOHIO_PIPELINE_ONLY'
         [[ $mode == profile ]] && flags+=' -DOHIO_PHASE_PROFILE'
         build="$variant-$mode"

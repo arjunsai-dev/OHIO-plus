@@ -1,0 +1,88 @@
+#!/bin/bash
+#PBS -S /bin/bash
+#PBS -l place=scatter:excl
+#PBS -l walltime=02:00:00
+#PBS -r n
+# configuration
+set -eo pipefail
+umask 022
+mkdir "$suite-n$nodes-p$ppn"
+cd "$suite-n$nodes-p$ppn"
+variants=(v1 v2 v3 bruck gather-dtype matrix-block mpi width2 v4 v4-native)
+printf 'nodes,variant,launch,bytes,selected,slowest_us,setup_us,send_B,recv_B,ppn\n' > samples.csv
+finish(){
+    status=$?
+    set +e
+    echo "$nodes physical nodes | $ppn ranks/node | $((nodes*ppn)) total ranks" | tee summary.txt
+    awk -F, -v variants="${variants[*]}" -f "$suite/report.awk" samples.csv | tee -a summary.txt
+    echo "Exit $status | last log ${log:-setup} | $PWD" | tee -a summary.txt
+}
+trap finish EXIT
+awk -F. -v n="$nodes" -v p="$ppn" '{c[$1]++} END{for(i=1;i<=n;i++){h="compute0"(i%7);if(c[h]!=p)exit 1}exit(NR!=p*n)}' "$PBS_NODEFILE"
+sort -u "$PBS_NODEFILE" > hosts
+if ! type module >/dev/null 2>&1; then source /etc/profile.d/modules.sh; fi
+module load intel-2018
+export I_MPI_FABRICS=shm:ofa I_MPI_FALLBACK=0 I_MPI_PIN=1 I_MPI_PIN_DOMAIN=core OHIO_NATIVE_THRESHOLD=640
+unset I_MPI_ADJUST_ALLTOALL
+log=build.log
+make -C "$suite/source" BUILD="$PWD/build" CC=mpicc MPICC=mpicc CFLAGS='-O3 -std=c99 -DOHIO_PIPELINE_ONLY' "$PWD/build/ohio_bench" "$PWD/build/test_mpi" > "$log" 2>&1
+warmup=100
+iterations=1000
+if ((ppn==20)); then warmup=5; iterations=20; fi
+echo "Physical hosts | $ppn ranks/host | core pinning | Intel shm:ofa | $warmup warmups | $iterations timed calls | 5 launches"
+cat hosts
+run(){
+    local attempt rc
+    for attempt in 1 2 3; do
+        rc=0
+        timeout -k 5s 120s mpiexec -f hosts -ppn "$ppn" -n "$((nodes*ppn))" "$@" > "$log" 2>&1 || rc=$?
+        if ((rc!=255 || attempt==3)); then return "$rc"; fi
+        mv "$log" "$log.attempt-$attempt"
+        sleep "$((3*attempt))"
+    done
+}
+failed_oracles=" "
+for alg in gather-dtype matrix-block; do
+    log="oracle-$alg.log"
+    if run ./build/test_mpi 0 1 "$alg" && grep '^PASS MPI' "$log"; then
+        continue
+    fi
+    echo "FAILED oracle for $alg; skipping its timings. See $PWD/$log" | tee -a failures.txt
+    failed_oracles+="$alg "
+done
+for rep in 0 1 2 3 4; do
+    for i in "${!variants[@]}"; do
+        # Advance by three positions to vary which algorithms run first.
+        v=${variants[(i+3*rep)%${#variants[@]}]}
+        [[ $failed_oracles != *" $v "* ]] || continue
+        alg=$v; opts=()
+        if [[ $v == width2 ]]; then alg=v4; opts=(--v4-width 2); fi
+        if ((ppn==20)); then
+            for bytes in 16 32 64 128 256 384 512 640 768 896 1024 2048; do
+                log="$v-$rep-$bytes.log"; rc=0
+                run ./build/ohio_bench --algorithm "$alg" --bytes "$bytes" --warmup "$warmup" --iterations "$iterations" --repeats 1 "${opts[@]}" || rc=$?
+                if awk -F, -v a="$alg" -v v="$v" -v n="$nodes" -v p="$ppn" -v b="$bytes" -v r="$rep" '
+                  NF==19 && $1==a && $2==(a=="v4-native"?(b>=640?"mpi":"v4"):a) && $3==p*n && $4==n && $5==p && $6==0 && $7==b && $8==0 && $9==20 && $10==5 && $13+0>0 {
+                    row=n "," v "," r "," b "," $2 "," $13 "," $14 "," $16 "," $17 "," p; k++
+                  } END{if(k!=1)exit 1; print row}' "$log" > launch.csv; then
+                    cat launch.csv >> samples.csv
+                else
+                    echo "Missing verified row | $log" | tee -a failures.txt
+                fi
+                if ((rc)); then echo "Launcher exit $rc | $log" | tee -a failures.txt; fi
+            done
+            continue
+        fi
+        log="$v-$rep.log"; rc=0
+        run ./build/ohio_bench --algorithm "$alg" --final-sizes --warmup 100 --iterations 1000 --repeats 1 "${opts[@]}" || rc=$?
+        if ((rc!=0 && rc!=124)); then exit "$rc"; fi
+        awk -F, -v n="$nodes" -v p="$ppn" -v v="$v" -v a="$alg" -v rep="$rep" '
+        NF==19 && $1==a && $3==p*n && $4==n && $5==p && $6==0 && $8==0 && $9==1000 && $10==100 {
+          if($7!~/^(16|32|64|128|256|384|512|640|768|896|1024|2048)$/ || seen[$7]++ || $13+0<=0 || $2!=(a=="v4-native"?($7>=640?"mpi":"v4"):a))exit 1
+          print n "," v "," rep "," $7 "," $2 "," $13 "," $14 "," $16 "," $17 "," p; k++
+        } END{if(k!=12)exit 1}' "$log" > launch.csv
+        cat launch.csv >> samples.csv
+        if ((rc)); then echo "Launcher timeout after 12 verified rows: $log" | tee -a warnings.txt; fi
+    done
+done
+[[ ! -s failures.txt ]]

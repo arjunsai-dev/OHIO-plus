@@ -21,8 +21,12 @@ int main(int argc,char **argv) {
     double *send=malloc(len*sizeof(double)),*recv=malloc(len*sizeof(double));
     if(!in||!out||!send||!recv) die("allocation failed");
     for(int i=0;i<b;++i) for(size_t j=0;j<n;++j) in[(size_t)i*n+j]=(double)(((size_t)rank*(size_t)b+(size_t)i)*n+j);
+    MPI_Barrier(MPI_COMM_WORLD); double start=MPI_Wtime();
     ohio_context *c=NULL;
     if(ohio_create(MPI_COMM_WORLD,(size_t)b*(size_t)b*sizeof(double),a,q,0,&c)!=MPI_SUCCESS) die("context failed");
+    double elapsed=(MPI_Wtime()-start)*1e6,setup;
+    MPI_Reduce(&elapsed,&setup,1,MPI_DOUBLE,MPI_MAX,0,MPI_COMM_WORLD);
+    ohio_info info; ohio_get_info(c,&info);
     memset(send,0,len*sizeof(double));
     double calibration=0;
     if(a==OHIO_ADAPTIVE) { double t=MPI_Wtime(); ohio_calibrate(c,send,recv,100,100); calibration=MPI_Wtime()-t; }
@@ -41,6 +45,6 @@ int main(int argc,char **argv) {
     for(int i=0;i<b;++i) for(size_t j=0;j<n;++j)
         if(out[(size_t)i*n+j]!=(double)(j*n+(size_t)rank*(size_t)b+(size_t)i)) die("transpose incorrect");
     double cm; MPI_Reduce(&calibration,&cm,1,MPI_DOUBLE,MPI_MAX,0,MPI_COMM_WORLD);
-    if(!rank) printf("PASS transpose algorithm=%s dimension=%zu ranks=%d bytes_per_peer=%zu max_kernel_us=%.9g calibration_us=%.9g logical_ppn=%d\n",ohio_name(a),n,p,(size_t)b*(size_t)b*sizeof(double),max,cm*1e6,q);
+    if(!rank) printf("PASS transpose algorithm=%s dimension=%zu ranks=%d bytes_per_peer=%zu max_kernel_us=%.9g calibration_us=%.9g logical_ppn=%d selected=%s setup_us=%.6f\n",ohio_name(a),n,p,(size_t)b*(size_t)b*sizeof(double),max,cm*1e6,q,ohio_name(info.selected),setup);
     ohio_destroy(c);free(in);free(out);free(send);free(recv);MPI_Finalize();return 0;
 }

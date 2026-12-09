@@ -1,0 +1,74 @@
+#!/bin/bash
+#PBS -N ohio-physical7
+#PBS -l select=1:host=compute00:ncpus=10:mpiprocs=10+1:host=compute01:ncpus=10:mpiprocs=10+1:host=compute02:ncpus=10:mpiprocs=10+1:host=compute03:ncpus=10:mpiprocs=10+1:host=compute04:ncpus=10:mpiprocs=10+1:host=compute05:ncpus=10:mpiprocs=10+1:host=compute06:ncpus=10:mpiprocs=10
+#PBS -S /bin/bash
+#PBS -l place=scatter:excl
+#PBS -l walltime=12:00:00
+#PBS -r n
+suite=/Users/arjunsai/work/sem5/nhpc/project/ohio/job-work/comparison.due9rJKI
+mode=physical7
+set -eo pipefail
+umask 022
+dest="$suite-$mode"
+mkdir "$dest"
+cd "$dest"
+nodes=7 ranks=70 logical=0 warm=100 calls=500 repeats=5
+if [[ $mode == logical32 ]]; then
+    nodes=32 ranks=320 logical=1 warm=2 calls=5 repeats=3
+fi
+variants=(mpi mpi-bruck mpi-nonblocking mpi-pairwise mpi-plum pairwise bruck serial v1 v2 v3 pipeline adaptive width2 v4 width3 all capped persistent recv-first dest-major v4-budget)
+sizes=(16 32 64 128 256 512 1024)
+echo "$mode | $ranks ranks | 10 per group | warmups=$warm timed=$calls launches=$repeats | results $PWD"
+[[ $logical == 0 ]] || echo "Oversubscribed logical groups; timings describe emulation only."
+touch samples failures
+finish() {
+    status=$?
+    awk -v variants="${variants[*]}" -v repeats="$repeats" -f "$suite/comparison.awk" samples | tee summary.txt
+    cat failures
+    echo "Exit status $status | $PWD"
+}
+trap finish EXIT
+awk -F. -v l="$logical" '$1!~/^compute0[0-6]$/ {bad=1} {n[$1]++} END {for(h in n){k++; expected=l?(h=="compute00"||h=="compute05"?40:20):10;if(n[h]!=expected)bad=1} exit(bad||k!=7)}' "$PBS_NODEFILE"
+if ! type module >/dev/null 2>&1; then source /etc/profile.d/modules.sh; fi
+module load intel-2018
+export I_MPI_FABRICS=shm:ofa I_MPI_FALLBACK=0 I_MPI_PIN=1 I_MPI_PIN_DOMAIN=core
+unset I_MPI_ADJUST_ALLTOALL
+for h in compute0{0..6}; do
+    count=10
+    if ((logical)); then
+        case $h in compute00|compute05) count=70;; compute04|compute06) count=30;; *) count=40;; esac
+    fi
+    echo "$h:$count" >> machinefile
+done
+if ((logical)); then export I_MPI_PIN=0 I_MPI_WAIT_MODE=1; fi
+launch=(mpiexec -machinefile machinefile -n "$ranks")
+"${launch[@]}" hostname -s > placement
+awk -F: 'NR==FNR{n[$1]=$2;next}{n[$1]--} END{for(h in n)if(n[h])exit 1}' machinefile placement
+cat machinefile
+for build in normal pipeline; do
+    flags='-O3 -std=c99'
+    [[ $build == pipeline ]] && flags+=' -DOHIO_PIPELINE_ONLY'
+    make -C "$suite/source" BUILD="$PWD/$build" MPICC=mpicc CC=mpicc CFLAGS="$flags" "$PWD/$build/ohio_bench" >>build.log 2>&1
+done
+for ((rep=0;rep<repeats;rep++)); do
+    for i in "${!sizes[@]}"; do
+        b=${sizes[(i+rep*3)%7]}
+        for j in "${!variants[@]}"; do
+            v=${variants[(j+rep+i)%${#variants[@]}]}
+            alg=$v build=normal opts=() envopts=()
+            case $v in
+                width2) alg=v4; opts=(--v4-width 2);;
+                v4-budget) alg=v4; opts=(--v4-budget 65536);;
+                pipeline) alg=v3; build=pipeline;;
+                mpi-*) alg=mpi
+                    case $v in mpi-bruck) preset=1;; mpi-nonblocking) preset=2;; mpi-pairwise) preset=3;; mpi-plum) preset=4;; esac
+                    envopts=(-genv I_MPI_ADJUST_ALLTOALL "$preset");;
+            esac
+            log="$v-$b-$rep.log"
+            if "${launch[@]:0:1}" "${envopts[@]}" "${launch[@]:1}" "$PWD/$build/ohio_bench" --algorithm "$alg" --test-ppn "$((logical*10))" --bytes "$b" --iterations "$calls" --warmup "$warm" --repeats 1 "${opts[@]}" > "$log" 2>&1 &&
+                awk -F, -v a="$alg" -v v="$v" -v b="$b" -v n="$nodes" -v r="$ranks" -v l="$logical" '$1==a && $3==r && $4==n && $5==10 && $6==l && $7==b {x=$13;k++} END {if(k!=1)exit 1;print v,b,x}' "$log" >>samples; then :
+            else echo "FAILED $v bytes=$b rep=$rep log=$PWD/$log" >> failures; fi
+        done
+    done
+done
+[[ ! -s failures ]]

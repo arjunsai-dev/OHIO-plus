@@ -1,0 +1,141 @@
+#!/bin/bash
+#PBS -S /bin/bash
+#PBS -l place=scatter:excl
+#PBS -l walltime=02:00:00
+#PBS -r n
+# suite parameters
+set -eo pipefail
+umask 022
+mkdir "$suite-results"
+cd "$suite-results"
+touch samples transpose.txt
+finish() {
+    rc=$?
+    set +e
+    awk -f "$suite/final_report.awk" samples | tee summary.txt
+    cat transpose.txt | tee -a summary.txt
+    if [[ -s threshold.txt ]]; then echo "Frozen threshold (bytes/destination): $(cat threshold.txt)" | tee -a summary.txt; fi
+    echo "Exit $rc | last log ${log:-setup} | results $PWD" | tee -a summary.txt
+}
+trap finish EXIT
+awk -F. '$1!~/^compute0[0-6]$/{bad=1}{n[$1]++}END{for(h in n){k++;if(n[h]!=(h=="compute00"||h=="compute05"?40:20))bad=1}exit(bad||k!=7)}' "$PBS_NODEFILE"
+if ! type module >/dev/null 2>&1; then source /etc/profile.d/modules.sh; fi
+module load intel-2018
+export I_MPI_FABRICS=shm:ofa I_MPI_FALLBACK=0 I_MPI_PIN=1 I_MPI_PIN_DOMAIN=core
+unset I_MPI_ADJUST_ALLTOALL OHIO_NATIVE_THRESHOLD
+log=build.log
+make -C "$suite/source" CC=mpicc MPICC=mpicc BUILD="$PWD/build" "$PWD/build/ohio_bench" "$PWD/build/transpose" > "$log" 2>&1
+hosts=(compute01 compute02 compute03 compute04 compute05 compute06 compute00)
+placement() {
+    n=$1
+    ranks=$((10*n))
+    q=0
+    if ((n==32)); then
+        printf '%s\n' compute00:70 compute01:40 compute02:40 compute03:40 compute04:30 compute05:70 compute06:30 > hosts
+        export I_MPI_PIN=0 I_MPI_WAIT_MODE=1
+        q=10
+    else printf '%s:10\n' "${hosts[@]:0:n}" > hosts; fi
+    launch=(timeout -k 5s 90s mpiexec -machinefile hosts -n "$ranks")
+    checked=0
+}
+ensure_placement() {
+    if ((checked)); then return; fi
+    local attempt rc
+    for attempt in 1 2 3; do
+        log="placement-$n-attempt-$attempt"
+        rc=0
+        "${launch[@]}" hostname -s > "$log" 2> "$log.err" || rc=$?
+        if ((rc==0)) && awk -F: 'NR==FNR{n[$1]=$2;next}{n[$1]--}END{for(h in n)if(n[h])exit 1}' hosts "$log"; then
+            checked=1
+            return 0
+        fi
+        echo "Placement attempt $attempt: exit=$rc, hostnames=$(wc -l < "$log")/$ranks; diagnostics $PWD/$log.err" | tee -a warnings.txt
+        cat "$log.err" >&2
+        if ((attempt<3)); then sleep "$((attempt*3))"; fi
+    done
+    return 1
+}
+launch_case() {
+    local rc attempt
+    ensure_placement || return 1
+    for attempt in 1 2 3; do
+        rc=0
+        "${launch[@]}" "$@" > "$case_log" 2>&1 || rc=$?
+        if ((rc!=255 || attempt==3)); then return "$rc"; fi
+        mv "$case_log" "$case_log.attempt-$attempt"
+        echo "MPI launcher exit 255; retry $attempt for $case_log" | tee -a warnings.txt
+        sleep "$((attempt*3))"
+    done
+}
+measure() {
+    local variant=$1 rep=$2 alg=$1 options=(--final-sizes) warm=20 calls=150 rc=0
+    if [[ $alg == width2 ]]; then alg=v4; options+=(--v4-width 2); fi
+    if ((n==32)); then options=(--bytes "$3"); warm=1; calls=2; fi
+    log="$n-$variant-$rep-${3:-sweep}.log"
+    if [[ -n $prior && -s "$prior/$log" ]] &&
+       awk -v n="$n" -v v="$variant" -v r="$rep" -v b="${3:-0}" '$1==n && $2==v && $4==r && (!b || $3==b){k++} END{exit(k!=(b?1:12))}' "$prior/samples"; then
+        cp "$prior/$log" "$log"
+    else
+        case_log=$log
+        launch_case ./build/ohio_bench --algorithm "$alg" "${options[@]}" --warmup "$warm" --iterations "$calls" --repeats 1 --test-ppn "$q" || rc=$?
+        if ((!checked)); then return 1; fi
+        log=$case_log
+    fi
+    awk -F, -v n="$n" -v v="$variant" -v a="$alg" -v rep="$rep" -v b="${3:-0}" -v t="${OHIO_NATIVE_THRESHOLD:-0}" '
+    $1==a && NF==19 && $3==10*n && $4==n && $5==10 && $6==(n==32) {
+        if((!b && $7!~/^(16|32|64|128|256|384|512|640|768|896|1024|2048)$/) || $13+0<=0 || seen[$7]++ || (b && $7!=b) || (a=="v4-native" && $2!=($7>=t?"mpi":"v4")))exit 1
+        print n,v,$7,rep,$13,$2; k++
+    } END{if(k!=(b?1:12))exit 1}' "$log" >> samples
+    case $rc in
+        0) ;;
+        124) echo "Timeout after complete verified sweep: $log" | tee -a warnings.txt ;;
+        *) return "$rc" ;;
+    esac
+}
+if [[ -n $prior ]]; then
+    echo "Continuation of $prior" | tee provenance.txt
+    awk '$1==6' "$prior/samples" >> samples
+    threshold=$(cat "$prior/threshold.txt")
+    [[ $threshold =~ ^(256|384|512|640|768|896|1024|2048)$ ]]
+else
+placement 6
+for rep in 0 1 2 3 4; do
+    order=(mpi v4); if ((rep%2)); then order=(v4 mpi); fi
+    for v in "${order[@]}"; do measure "$v" "$rep"; done
+done
+threshold=$(awk '{x[$2,$3,$4]=$5}END{split("2048 1024 896 768 640 512 384 256",b);for(i=1;i<=8;i++){w=0;for(j=0;j<5;j++)w+=(x["mpi",b[i],j]+0<x["v4",b[i],j]+0);if(w<4)break;t=b[i]}if(t)print t;else exit 1}' samples) || { echo "No sustained crossover; held-out tests require a frozen threshold"; exit 1; }
+fi
+export OHIO_NATIVE_THRESHOLD=$threshold
+echo "$threshold" | tee threshold.txt
+for nodes in 5 7; do
+    placement "$nodes"
+    variants=(mpi v3 width2 v4 v4-native)
+    for rep in 0 1 2 3 4; do
+        for i in 0 1 2 3 4; do measure "${variants[(i+rep)%5]}" "$rep"; done
+    done
+    printf '\nTranspose on %s nodes, verified against exact transpose\n' "$nodes" >> transpose.txt
+    printf '%-12s %8s %-8s %12s %12s\n' Algorithm B/peer Selected Kernel_us Setup_us >> transpose.txt
+    near=1; while ((8*near*near<threshold)); do ((near+=1)); done
+    for block in $(printf '%s\n' 2 "$((near-1))" "$near" 20 | sort -nu); do
+        for v in mpi v3 v4 v4-native; do
+            log="transpose-$n-$v-$block.log"
+            if [[ -n $prior && -f "$prior/$log" ]] && grep -q '^PASS transpose ' "$prior/$log"; then
+                cp "$prior/$log" "$log"
+            else
+                rc=0
+                case_log=$log
+                launch_case ./build/transpose "$v" "$block" 100 || rc=$?
+                if ((!checked)); then exit 1; fi
+                log=$case_log
+                case $rc in
+                    0) ;;
+                    124) echo "Transpose timeout; checking PASS record: $log" | tee -a warnings.txt ;;
+                    *) exit "$rc" ;;
+                esac
+            fi
+            awk '/^PASS transpose /{for(i=3;i<=NF;i++){split($i,a,"=");x[a[1]]=a[2]}printf "%-12s %8d %-8s %12.3f %12.3f\n",x["algorithm"],x["bytes_per_peer"],x["selected"],x["max_kernel_us"],x["setup_us"];k++}END{exit(k!=1)}' "$log" >> transpose.txt
+        done
+    done
+done
+placement 32
+for b in "$((threshold-1))" "$threshold" "$((threshold+1))"; do measure v4-native 0 "$b"; done
