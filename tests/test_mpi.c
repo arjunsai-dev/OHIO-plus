@@ -89,7 +89,7 @@ int main(int argc,char **argv) {
                     if(ai>=OHIO_V4 && ai<=OHIO_CAPPED) {
                         slots=ai==OHIO_WIDTH3 ? 3 : 2;
 #ifndef OHIO_V4_CONTROL
-                        if(ai==OHIO_V4) slots=m<=128 ? info.nodes-1 : (m<=512 ? 3 : 2);
+                        if(ai==OHIO_V4) slots=m<=128 ? 6 : (m<=512 ? 3 : 2);
 #endif
                         if(ai==OHIO_ALL || (ai==OHIO_CAPPED && !block)) slots=info.nodes-1;
                         else if(ai==OHIO_CAPPED) slots=block>65536 ? 1 : (int)(65536/block);

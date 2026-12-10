@@ -27,7 +27,7 @@ N = nodes, Q = processes per node (PPN), M = bytes per destination rank.
 | RC/DC/UD and Omni-Path comparisons | NOT yet run | require supported transports/hardware, not just an environment string |
 | CPMD Carbon-120-inp2, Fig. 12 | NOT reproduced | transpose kernel is supplemental, not a replacement claim |
 | Application-transparent MPI-library integration | NOT implemented | explicit C API; no interception or Fortran CPMD bindings |
-| Additional innovation | adaptive native/V3 calibration prototype | correctness tested; research novelty and cluster benefit unproven |
+| Additional innovation | size-dependent V4 peer batching and fixed V4/native selector, alongside the adaptive native/V3 prototype | physical V4 and selector comparisons in the report suite |
 
 ## Memory accounting and a paper ambiguity
 
@@ -69,16 +69,6 @@ These are not observed QPs: MPI can multiplex connections, use UD or split messa
 - Official OSU benchmark description/download entry:
   https://mvapich.cse.ohio-state.edu/benchmarks/
 
-## Recommended cluster experiments
+## Measured scale
 
-1. Run correctness on physical 2/3/4/8 nodes, at several equal PPNs. Include non-power-of-two.
-2. Primary reproduction matrix: 2/4/8 nodes, PPN 2/4/8 (then verified higher physical counts),
-   per-peer M=64/128/256/512/1024, five fresh launches, 100 warmups, 1000 timed calls.
-3. Wider exploration: M=0/1/8/32/2048/4096/16384/65536, with allocation bounds enforced.
-4. Compare V1→V2 (coalescing), serial→V2 (overlap), V2→V3 (receive allocation), V3→adaptive.
-5. Treat MPI runtime, fabric, CPU binding, NUMA placement, compiler flags and background
-   contention as experimental factors; retain metadata. Do not pool incompatible runs.
-6. Run transpose for all baselines; collect repeated end-to-end kernel timings including
-   packing. Investigate CPMD availability and bindings separately if full application replication is required.
-7. Report wins AND regressions, variation and calibration break-even. No exact published
-   speedup or hardware-scalability claim is established by local logical-node tests.
+The report build forces paper-style two-buffer V3 across four, five and seven physical nodes. The original V4 control batches two peers. Current V4 reserves one receive block per active batch slot. A separate 32-logical-node experiment exercises larger peer schedules. The [experiment record](REPORT_EXPERIMENT.md) identifies the runs and the compiler and timing choices relevant to each comparison.

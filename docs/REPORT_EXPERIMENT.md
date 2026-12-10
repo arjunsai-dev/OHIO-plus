@@ -21,15 +21,29 @@ The two external hierarchical baselines are independent design-level comparisons
 
 ## Evaluation
 
-Submit with bash scripts/submit_report.sh from the active run on master. The submitter prints three result paths and takes one common source snapshot. Each job checks its physical allocation, runs the two new baselines through changing-data, communicator-reordering, guard-byte, and native-reference tests, and then benchmarks all ten variants in the same allocation. Each launch also checks its output against a deterministic byte pattern before and after timing.
+The following runs supplied the report figures and tables for the collective comparison. Their samples and summaries are archived under `all-evidence/job-work/` in the parent workspace.
 
-Use the 64, 128, 256, 512, and 1024 byte columns for the Figure 7-style comparison. Report all five sizes even where V4 loses. The extended sweep and 2048-byte endpoint show the crossover. Each point has five independent MPI launches at ten pinned ranks per physical node; variant order rotates each round. Sizes run in ascending order within each launch. Each rank averages 1000 calls following 100 warmups, and the maximum rank time is the launch observation. The harness additionally warms the MPI runtime before context creation. The 1000 measured calls are repeated calls within one launch.
+| Physical nodes | Completed run at 10 ranks/node | V3 at 64 B (µs) | V4 at 64 B (µs) | Paired speedup |
+|---|---|---:|---:|---:|
+| 4 | `report.uFsNzjWJ-n4-p10` | 27.8 | 15.2 | 1.77× |
+| 5 | `report.4om83ISL-n5-p10` | 38.4 | 18.5 | 2.07× |
+| 7 | `report.uFsNzjWJ-n7-p10` | 57.9 | 26.8 | 2.16× |
 
-Use samples.csv for plots and tables: median latency and min–max across launches. The speedup column of summary.txt is the median of the five within-round comparator/V4 latency ratios; values above one favor V4. Plot a panel per physical node count, with bytes per destination on the horizontal axis and latency in microseconds on the vertical axis. Keep raw rank maxima, context setup, per-node shared payload allocation, selected path, runtime metadata and launch logs with the submission. Include sample counts and disclose any partial job.
+Each placement covered ten variants and twelve message sizes from 16 to 2,048 B per destination. Each launch measured 1,000 calls after 100 warmups. The observation was the slowest rank’s average time per call. Latencies are medians over five launches. Speedups are medians of the five within-round V3/V4 ratios. Variant order rotated each round. The [figure data](../report/figures/latency.csv) include the median, range and launch count for every cell.
 
-## Conclusion and limitations
+The measured V4 used all remote peers through 128 B, up to three through 512 B, and up to two above 512 B. The current six-peer cap at small sizes preserves every measured width. Its effect beyond seven physical nodes remains unmeasured.
 
-Use this suite for collective comparisons. Use the completed final suite's exact-output transpose measurements for application evidence, labeling them as a separate experiment. Discuss placement count, fixed PPN, one allocation per placement, MPI runtime, ordering, and run-to-run spread. Shared payload bytes describe software allocation; they do not measure NIC queue pairs or PCIe transactions.
+The separate seven-node transpose experiment checked every output element and included packing and local transposition. At 32 B per destination, V4 took 18.7 µs versus 41.5 µs for native MPI. At 3,200 B, standalone V4 took 1,618.1 µs and the selector took 619.3 µs. Each cell used one launch with 100 warmups and 100 timed transposes.
+
+## Additional runs
+
+| Configuration | Status in the saved evidence |
+|---|---|
+| 5 ranks/node | Four-, five- and seven-node summaries in `report.uFsNzjWJ` record completion. |
+| 20 ranks/node | The seven-node pilot completed. The full sweep has completed four- and five-node summaries in `report.mOLxY64T`. The submission transcript records seven-node job 35465. Its final summary is absent from the local archive. Earlier seven-node full attempts are marked partial. |
+| 32 logical nodes | `comparison.a1MOsyJg-logical32` records a completed comparison using logical peer groups. |
+
+To reproduce the headline suite, run `bash scripts/submit_report.sh` from the active run directory on the PBS login host. The full 20-rank suite uses separate launches per size, five warmups and 20 timed calls. Interpret these measurements separately from the ten-rank report results.
 
 ## References
 

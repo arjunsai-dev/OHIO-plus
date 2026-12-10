@@ -1,0 +1,105 @@
+\documentclass[10pt,letterpaper]{article}
+\usepackage[margin=0.55in]{geometry}
+\usepackage{graphicx,booktabs,multicol,adjustbox,newtxtext,newtxmath}
+\usepackage[T1]{fontenc}
+\pagestyle{empty}
+\setlength{\columnsep}{15pt}
+\setlength{\multicolsep}{4pt}
+\setlength{\parindent}{9pt}
+\newenvironment{paperpage}{\noindent\begin{adjustbox}{max totalsize={\textwidth}{0.99\textheight}}\begin{minipage}{\textwidth}}{\end{minipage}\end{adjustbox}}
+\begin{document}
+\begin{paperpage}
+\begin{center}{\LARGE Extending OHIO with Peer Batching for MPI All-to-All on InfiniBand\par}
+\smallskip S Arjun Sai\\BT2024001, BTech CSE\\International Institute of Information Technology Bangalore, India\end{center}
+\begin{multicols}{2}
+
+
+\noindent\textbf{Abstract---}
+
+MPI\_Alltoall sends one block from every rank to every other rank. OHIO reduces the number of inter-node messages by collecting blocks at one leader per node. We reproduce its three stages and ask whether a leader should exchange with several peers at once. At ten ranks per node and 64 bytes per destination, batching gives 1.77\(\times\), 2.07\(\times\) and 2.16\(\times\) paired speedups over the two-buffer OHIO pipeline on four, five and seven physical nodes. At 1,024 bytes, native Intel MPI is faster than standalone batching on every placement. A fixed selector keeps the small-message path and delegates larger messages to MPI. A distributed transpose shows the same trade-off when packing and local transposition are included.
+
+
+
+\smallskip\centerline{\textsc{I. Introduction}}\smallskip
+
+A distributed matrix transpose requires each rank to send part of its input to every other rank. OHIO [1] combines all traffic between a pair of nodes into blocks that their leaders exchange. This reduces the number of short network messages, at the cost of local packing and synchronization.
+
+Tran et al. connect this design to pressure on RDMA adapter connection caches at scale. We reproduce their three software stages and ask whether exchanging with multiple peers before waiting can further reduce latency.
+
+\smallskip\centerline{\textsc{II. Design}}\smallskip
+
+\textbf{One block per node pair.} Let N be the node count and Q the ranks per node. A node sends \(Q^2M\) bytes to each remote node: each of its Q senders has M bytes for each of Q recipients. A reusable context discovers ranks sharing memory, elects local rank zero, and forms a communicator of leaders. A rank map preserves the source order expected by MPI even when communicator ranks are reordered.
+
+\textbf{OHIO stages [1].} V1 packs rows by sender and sends Q rows to each remote node. V2 packs by destination node first, allowing one send per peer (Fig. 1). V3 keeps this layout and uses two receive slots. While one slot receives the next block, local ranks unpack the previous block from the other slot. A wait and local synchronization make each completed block visible before use.
+
+\textbf{Peer batching (V4).} The leader posts a group of w exchanges before waiting. Each incoming block has its own slot. Ranks unpack the completed group before the next group reuses those slots. Larger groups reduce synchronization rounds but require more receive memory. During the first group, local ranks can unpack the local node's own block.
+
+\end{multicols}
+\centerline{\includegraphics[width=0.84\linewidth]{figures/design.pdf}}
+{\footnotesize Fig. 1. Local layout and leader schedule. Each cell in (a) contains one sender's row of Q destination-rank payloads. In (b), six concurrent peer exchanges require six receive slots; fixed width two reuses two slots over three batches.\par}\begin{multicols}{2}
+
+\smallskip\centerline{\textsc{III. Evaluation}}\smallskip
+
+\textbf{Timing.} On four, five and seven nodes at ten ranks per node, each rank averaged 1,000 calls after 100 warmups. Each observation is the slowest rank's average. We report medians over five launches and pair launches by round for speedups.
+
+\textbf{Correctness and setup.} We checked changing payloads against independently computed bytes and native MPI, including reordered ranks and subcommunicators. Setup was timed separately. At seven nodes and 64 B, V4 cost 2.64 ms more to initialize and saved about 15 \(\mu\mathrm{s}\) per exchange, recovering the extra setup after roughly 175 calls.
+
+\textbf{Comparison algorithms.} We implemented three baselines specifically because Tran et al. used them in OHIO's Fig. 7 [1]. Flat Bruck forwards blocks in logarithmic rounds. Our Träff--Rougier-inspired gather-dtype baseline [2] gathers and scatters with derived datatypes around a leader exchange. Our Chochia-inspired matrix-block baseline [3] packs in shared memory before the leaders exchange blocks. Native MPI and fixed width two provide additional controls.
+
+\end{multicols}\end{paperpage}\newpage\begin{paperpage}
+\centerline{\includegraphics[width=0.84\linewidth]{figures/latency.pdf}}
+{\footnotesize Fig. 2. Uninstrumented collective latency at ten ranks per physical node. Points are launch medians and vertical whiskers span the five launches. Both axes use logarithmic scales. The fixed-width control isolates the effect of changing the number of peers per batch.\par}\begin{multicols}{2}
+
+\textbf{Reproducing OHIO.} At seven nodes and 64 B, coalescing reduces V1's 60 remote sends to six in V2 and latency from 111.2 to 61.5 \(\mu\mathrm{s}\). V3 takes 57.9 \(\mu\mathrm{s}\) and cuts receive storage from 44,800 to 12,800 B per node.
+
+\textbf{Batch width.} Benchmarked V4 used all peers through 128 B, up to three through 512 B, and up to two above that. The revised small-message cap of six preserves every measured width. Its performance above seven nodes is unmeasured. At 64 B, V4 beats fixed width two by 1.35\(\times\), 1.32\(\times\) and 1.34\(\times\) on four, five and seven nodes.
+
+\textbf{Crossover.} At 512 B, native MPI leads on four and five nodes, while V4 leads on seven. V4/native selects V4 below 640 B and native MPI from 640 B. At seven nodes and 2,048 B this brings latency down from 962.6 \(\mu\mathrm{s}\) for standalone V4 to 362.1 \(\mu\mathrm{s}\).
+
+\end{multicols}{\footnotesize Table I. Median latency (\(\mu\mathrm{s}\)) at the five sizes in OHIO Fig. 7 [1]. Bruck, gather-dtype (Träff--Rougier [2]) and matrix-block (Chochia et al. [3]) reproduce its choice of comparators. Each column gives bytes per destination.\par} {\renewcommand{\arraystretch}{1.10}\setlength{\heavyrulewidth}{0.95pt}\setlength{\lightrulewidth}{0.75pt}\setlength{\tabcolsep}{2.2pt}\footnotesize
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrrrrrrrrrrr@{}}
+\toprule
+ & \multicolumn{5}{c}{4 nodes} & \multicolumn{5}{c}{5 nodes} & \multicolumn{5}{c}{7 nodes} \\
+\cmidrule(lr){2-6}\cmidrule(lr){7-11}\cmidrule(lr){12-16}
+Variant & 64 & 128 & 256 & 512 & 1024 & 64 & 128 & 256 & 512 & 1024 & 64 & 128 & 256 & 512 & 1024 \\
+\midrule
+V1 & 51.8 & 64.1 & 85.2 & 128.4 & 201.1 & 70.8 & 86.3 & 112.0 & 178.6 & 258.2 & 111.2 & 136.9 & 174.4 & 257.5 & 400.8 \\
+V2 & 30.0 & 46.5 & 61.5 & 100.6 & 193.4 & 40.8 & 66.1 & 80.3 & 129.7 & 246.6 & 61.5 & 99.2 & 132.0 & 208.2 & 370.2 \\
+V3 & 27.8 & 42.4 & 53.5 & 86.9 & 175.2 & 38.4 & 60.9 & 81.9 & 123.3 & 234.2 & 57.9 & 94.2 & 126.7 & 201.0 & 363.4 \\
+Bruck & 19.0 & 26.2 & 43.9 & 82.7 & 173.0 & 23.6 & 34.0 & 62.0 & 124.1 & 264.5 & 33.2 & 53.2 & 109.0 & 209.8 & 392.3 \\
+Gather-dtype & 35.2 & 54.4 & 86.2 & 161.5 & 300.8 & 41.4 & 65.0 & 107.1 & 204.3 & 381.6 & 52.9 & 86.9 & 151.8 & 299.8 & 533.1 \\
+Matrix-block & 17.7 & 30.3 & 54.3 & 95.2 & 186.5 & 21.1 & 37.8 & 65.9 & 122.0 & 261.0 & 29.6 & 53.2 & 92.2 & 186.0 & 438.2 \\
+Native MPI & 26.1 & 32.2 & 48.3 & 79.9 & 105.9 & 31.4 & 41.0 & 64.2 & 108.3 & 130.6 & 41.8 & 58.4 & 111.6 & 187.3 & 201.2 \\
+Width 2 & 20.4 & 32.1 & 48.5 & 89.7 & 176.8 & 24.5 & 40.2 & 62.4 & 114.4 & 227.0 & 35.9 & 59.4 & 93.1 & 178.5 & 369.3 \\
+V4 & 15.2 & 25.7 & 47.6 & 84.1 & 182.2 & 18.5 & 33.5 & 62.4 & 113.7 & 229.3 & 26.8 & 50.0 & 91.5 & 172.2 & 370.9 \\
+V4/native & 15.1 & 25.7 & 48.0 & 85.2 & 100.9 & 18.6 & 33.7 & 62.7 & 113.6 & 131.4 & 26.8 & 50.3 & 91.0 & 175.5 & 200.9 \\
+\bottomrule
+\end{tabular*}\par}\smallskip{\footnotesize Table II. Exact-output distributed transpose. Maximum rank time per kernel (\(\mu\mathrm{s}\)) on seven physical nodes. One launch per cell, 100 timed transposes after 100 warmups; context setup excluded.\par} {\renewcommand{\arraystretch}{1.10}\setlength{\heavyrulewidth}{0.95pt}\setlength{\lightrulewidth}{0.75pt}\setlength{\tabcolsep}{2.2pt}\footnotesize
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrr@{}}
+\toprule
+Bytes/peer & Native MPI & V3 & V4 & V4/native & Selected \\
+\midrule
+32 & 41.5 & 122.2 & 18.7 & 21.7 & V4 \\
+512 & 189.2 & 181.4 & 171.1 & 174.9 & V4 \\
+648 & 207.6 & 225.8 & 223.0 & 203.6 & MPI \\
+3200 & 613.6 & 1580.8 & 1618.1 & 619.3 & MPI \\
+\bottomrule
+\end{tabular*}}\begin{multicols}{2}
+
+\textbf{Transpose.} Each rank packs one tile per peer, exchanges tiles and transposes them into its output rows. We checked every output element. At seven nodes and 32 B, V4 cuts kernel time from 41.5 to 18.7 \(\mu\mathrm{s}\). At 3,200 B the selector recovers native MPI performance (Table II).
+
+\smallskip\centerline{\textsc{IV. Conclusion and Future Work}}\smallskip
+
+Peer batching improves small-message latency over OHIO's V3 pipeline. Native MPI handles larger blocks more efficiently on the measured placements. Testing larger node counts would show how the six-peer cap affects this crossover.
+
+\centerline{\textsc{References}}\footnotesize
+
+\noindent [1] T. Tran et al., ``OHIO: Improving RDMA Network Scalability in MPI\_Alltoall through Optimized Hierarchical and Intra/Inter-Node Communication Overlap Design,'' IEEE HOTI, 2024, pp. 47--56. DOI 10.1109/HOTI63208.2024.00019.
+
+\noindent [2] J. L. Träff and A. Rougier, ``MPI Collectives and Datatypes for Hierarchical All-to-All Communication,'' EuroMPI, 2014. DOI 10.1145/2642769.2642770.
+
+\noindent [3] G. Chochia, D. Solt and J. Hursey, ``Applying on Node Aggregation Methods to MPI Alltoall Collectives: Matrix Block Aggregation Algorithm,'' EuroMPI, 2022. DOI 10.1145/3555819.3555821.
+
+
+
+\end{multicols}\end{paperpage}\end{document}

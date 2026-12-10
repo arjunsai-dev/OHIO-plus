@@ -156,7 +156,9 @@ int ohio_create_configured(MPI_Comm comm,size_t bytes,ohio_algorithm a,
         }
         if(a==OHIO_V4) {
             width=requested_width;
-            if(!width) width=bytes<=128 ? peers : (bytes<=512 ? 3 : 2);
+            /* Preserve the measured small-message widths through seven nodes
+             * and bound the number of outstanding exchanges on larger jobs. */
+            if(!width) width=bytes<=128 ? 6 : (bytes<=512 ? 3 : 2);
             if(budget && c->block) {
                 int limit=(int)((size_t)budget/c->block);
                 if(width>limit) width=limit ? limit : 1;

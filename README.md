@@ -4,6 +4,12 @@ C99 / MPI-3 implementation of the three OHIO designs in Tran et al., HOTI 2024,
 DOI 10.1109/HOTI63208.2024.00019. This is an independent implementation from the
 paper, not the authors' source or a patch to their MPI library.
 
+## Project results
+
+At 64 bytes per destination, V4 beat two-buffer V3 by 1.77×, 2.07× and 2.16× on four, five and seven physical nodes at ten ranks per node. At 512 B native MPI led on four and five nodes, while V4 led on seven. At 1,024 B native MPI led on all three.
+
+The [two-page report](report/OHIO-report.pdf) compares ten variants. The [experiment record](docs/REPORT_EXPERIMENT.md) identifies the measured builds, run directories and timing protocols.
+
 ## What is implemented
 
 - Native MPI_Alltoall, explicit pairwise and Bruck baselines.
@@ -11,6 +17,9 @@ paper, not the authors' source or a patch to their MPI library.
 - V1: rank-major shared send buffer, multiple sends per remote node, pipelined copy/network work.
 - V2: destination-node-major send buffer, one aggregated send per remote node, full receive buffer.
 - V3: V2 send layout and concurrent exchanges with all remote leaders on three or four nodes, using one receive block per partner. Larger configurations alternate two receive blocks. Local peers read the packed send window directly.
+- V4 batches up to six remote peers through 128 B, three through 512 B and two above 512 B. The original V4 used fixed width two.
+- The report’s V4/native selector uses V4 below 640 B and native MPI from 640 B. The report script sets `OHIO_NATIVE_THRESHOLD=640`.
+- Gather-dtype and matrix-block implement the two hierarchical comparators from OHIO Figure 7 alongside flat Bruck.
 - Adaptive extension: explicitly calibrate native MPI versus V3, then freeze selection.
 - Independent byte oracle, native MPI oracle, guards, repeated messages, reordered ranks,
   subcommunicators, non-power-of-two schedules and collective argument rejection tests.
@@ -63,24 +72,7 @@ calibration are timed separately. MPI library-internal scratch is not measured.
 
 ## Cluster procedure
 
-From the active `ohio-run` directory on the PBS login host, submit the density sweep:
-
-```sh
-bash scripts/submit_ppn_sweep.sh
-```
-
-The two independent jobs use compute01 through compute04 at 10 and 20 ranks per node.
-Each job requests exclusive placement so concurrent sweep points cannot share the hosts. All four hosts advertise 20 PBS CPUs. The job records physical topology in `topology.txt`,
-captures each MPI rank's allowed CPUs after initialization in `bindings.txt`, and checks
-that their masks are disjoint on each host. Above the measured physical core count,
-it uses hardware-thread pinning. Inspect these files when interpreting SMT results.
-For just the 20-PPN run, submit `qsub scripts/rdma_routed.pbs`.
-
-Each job runs a V3 local-only shared-window test on every node and compares all algorithms
-against a byte oracle and MPI_Alltoall before timing. Results go into a fresh
-`job-work/results.*` directory. The summary reports median slowest-rank latency from
-three 100-call batches per cell. Raw rows and the shared-window PASS lines are retained.
-For a four-node comparison at 20 PPN, `scripts/benchmark.pbs` requests compute01–04.
+From the active run directory on the PBS login host, run `bash scripts/submit_report.sh` to submit the report suite. By default it takes a common source snapshot and submits separate jobs for four, five and seven physical nodes at ten ranks per node. Each job checks its allocation and writes samples and a summary to its own results directory. The earlier four-node density experiment uses `scripts/submit_ppn_sweep.sh`.
 
 ## C API
 
